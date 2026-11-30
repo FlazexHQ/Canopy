@@ -98,8 +98,21 @@ suite("@canopy/client/auth against built in auth", () => {
     }) as typeof fetch
     return Object.assign(wrapped, { calls })
   }
+  /**
+   * Signs up and opens the verification link as the same browser would: the link request carries the
+   * sign up proof the server returned, so verifying keeps the password.
+   */
   const verifiedUser = async (email: string, password: string): Promise<void> => {
-    const handle = createAuth({ url, fetch: fetcher() })
+    const send = fetcher()
+    const seen: { proof: string | null } = { proof: null }
+    const handle = createAuth({
+      url,
+      fetch: async (input, init) => {
+        const response = await send(input, init)
+        seen.proof = response.headers.get("set-auth-sign-up") ?? seen.proof
+        return response
+      },
+    })
     expect(await handle.signUp({ email, password })).toEqual({ verification: "sent" })
     await until(() => {
       if (splitUrl) {
@@ -120,7 +133,10 @@ suite("@canopy/client/auth against built in auth", () => {
     })
     const link =
       /https?:\/\/\S+/.exec(mails.findLast((mail) => mail.to === email)?.body ?? "")?.[0] ?? ""
-    expect((await fetch(link, { redirect: "manual" })).status).toBeLessThan(400)
+    if (rustAuth) expect(seen.proof).not.toBeNull()
+    const headers: Record<string, string> =
+      seen.proof === null ? {} : { "x-canopy-sign-up": seen.proof }
+    expect((await fetch(link, { redirect: "manual", headers })).status).toBeLessThan(400)
   }
 
   beforeAll(async () => {
