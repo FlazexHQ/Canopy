@@ -307,6 +307,68 @@ async fn find_continues_across_data_api_pages_with_limits_and_skip() {
 }
 
 #[tokio::test]
+async fn get_more_preserves_the_snapshot_when_sort_keys_change() {
+    let Some(path) = fixture("snapshot").await else { return };
+    let db = path.database();
+    let collection = db.collection::<Document>("notes");
+    let limit = i32::try_from(path.limits().max_limit).unwrap();
+    collection
+        .insert_many((0..limit + 3).map(|rank| {
+            doc! {
+                "_id": 10 + rank, "owner": "oidc-user", "tag": "snapshot", "rank": rank,
+            }
+        }))
+        .await
+        .unwrap();
+    let mut session = authenticated(&path, "oidc-user").await;
+    let reply = command(
+        &mut session,
+        doc! {
+            "find": "notes", "$db": db.name(), "filter": { "tag": "snapshot" },
+            "sort": { "rank": 1 }, "batchSize": limit,
+        },
+    )
+    .await;
+    let (id, first) = batch(&reply, "firstBatch");
+    assert_ne!(id, 0);
+    assert_eq!(first.len(), limit as usize);
+    collection.update_one(doc! { "_id": 10 }, doc! { "$set": { "rank": limit } }).await.unwrap();
+    let reply = command(&mut session, doc! { "getMore": id, "$db": db.name(), "collection": "notes" }).await;
+    let (next, documents) = batch(&reply, "nextBatch");
+    assert_eq!(next, 0);
+    let ids: Vec<_> =
+        documents.iter().map(|doc| doc.as_document().unwrap().get_i32("_id").unwrap()).collect();
+    assert_eq!(ids, [10 + limit, 11 + limit, 12 + limit]);
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
+async fn get_more_without_batch_size_returns_more_than_the_default_first_batch() {
+    let Some(path) = fixture("batch_size").await else { return };
+    let db = path.database();
+    db.collection("notes")
+        .insert_many((10..130).map(|id| doc! { "_id": id, "owner": "oidc-user", "tag": "batch" }))
+        .await
+        .unwrap();
+    let mut session = authenticated(&path, "oidc-user").await;
+    let reply = command(
+        &mut session,
+        doc! {
+            "find": "notes", "$db": db.name(), "filter": { "tag": "batch" }, "batchSize": 0,
+        },
+    )
+    .await;
+    let (id, first) = batch(&reply, "firstBatch");
+    assert_ne!(id, 0);
+    assert!(first.is_empty());
+    let reply = command(&mut session, doc! { "getMore": id, "$db": db.name(), "collection": "notes" }).await;
+    let (next, documents) = batch(&reply, "nextBatch");
+    assert_eq!(next, 0);
+    assert_eq!(documents.len(), 120);
+    db.drop().await.unwrap();
+}
+
+#[tokio::test]
 async fn wire_find_continues_after_filling_its_bson_buffer() {
     let Some(path) = fixture("byte_pages").await else { return };
     let db = path.database().name();

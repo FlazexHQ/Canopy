@@ -62,8 +62,7 @@ impl Session {
     /// driver supplies read preferences or read concern. A positive maxTimeMS can shorten that limit.
     ///
     /// Each find page returns at most the configured page size. Cursors belong to the connection
-    /// that created them and can refill from a fresh snapshot. If a document's sort key changes
-    /// between pages, the document can be repeated or missed. Unexposed collections
+    /// that created them and preserve the original snapshot across refills. Unexposed collections
     /// return Unauthorized without revealing whether the collection exists.
     #[must_use]
     pub fn with_read_path(mut self, path: Arc<ReadPath>) -> Self {

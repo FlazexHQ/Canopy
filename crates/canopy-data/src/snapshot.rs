@@ -114,8 +114,22 @@ pub(crate) async fn read_page(
     db: &Database,
     read: PageRead<'_>,
     service: bool,
+    at: Option<Ct>,
 ) -> Result<PageResult, CanopyError> {
-    match in_snapshot(client, db, &Read::Page(read), service).await? {
+    let read = Read::Page(read);
+    let result = match at {
+        Some(ct) => {
+            let output = at_cluster_time(db, &read, ct).await.map_err(|error| {
+                error
+                    .get_custom::<CanopyError>()
+                    .cloned()
+                    .unwrap_or_else(|| from_driver_error(&error, service))
+            })?;
+            (output, ct)
+        }
+        None => in_snapshot(client, db, &read, service).await?,
+    };
+    match result {
         (Output::Page { documents, more, total }, ct) => Ok(PageResult { documents, more, total, ct }),
         _ => Err(internal()),
     }

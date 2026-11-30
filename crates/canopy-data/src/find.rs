@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use canopy_engine::Principal;
+use canopy_engine::{Ct, Principal};
 use canopy_matcher::compile_projection;
 use canopy_mongo::mongodb::{Client, Database};
 use canopy_policy::{
@@ -190,7 +190,7 @@ impl ReadPath {
     /// filter and sort. Fails with an invalid query error for malformed queries, references to unreadable
     /// fields and cursors of another query, and with `CANOPY_NOT_FOUND` for unknown collections.
     pub async fn find(&self, caller: &Caller, request: FindRequest) -> Result<FindPage, CanopyError> {
-        self.find_page(caller, request, None).await
+        self.find_page(caller, request, None, None).await
     }
 
     /// Reads one page with a byte budget for buffered BSON and per document overhead.
@@ -199,11 +199,22 @@ impl ReadPath {
     pub async fn find_bounded(
         &self,
         caller: &Caller,
-        mut request: FindRequest,
+        request: FindRequest,
         max_bytes: usize,
     ) -> Result<FindPage, CanopyError> {
+        self.find_bounded_at(caller, request, max_bytes, None).await
+    }
+
+    /// Reads a bounded page using the supplied snapshot time, or opens a new snapshot when it is absent.
+    pub async fn find_bounded_at(
+        &self,
+        caller: &Caller,
+        mut request: FindRequest,
+        max_bytes: usize,
+        at: Option<Ct>,
+    ) -> Result<FindPage, CanopyError> {
         request.limit = request.limit.or(Some(self.limits.max_limit));
-        self.find_page(caller, request, Some(max_bytes)).await
+        self.find_page(caller, request, Some(max_bytes), at).await
     }
 
     async fn find_page(
@@ -211,6 +222,7 @@ impl ReadPath {
         caller: &Caller,
         request: FindRequest,
         max_bytes: Option<usize>,
+        at: Option<Ct>,
     ) -> Result<FindPage, CanopyError> {
         let engine = self.policies.current();
         let ctx = &caller.context;
@@ -273,7 +285,7 @@ impl ReadPath {
             max_time: Duration::from_millis(self.limits.max_time_ms),
             count_filter: count_filter.as_ref(),
         };
-        let result = read_page(&self.client, &self.db, read, service).await?;
+        let result = read_page(&self.client, &self.db, read, service, at).await?;
         let page_len = usize::try_from(limit).unwrap_or(usize::MAX);
         let more = result.more || result.documents.len() > page_len;
         let mut raws = result.documents;
@@ -350,7 +362,7 @@ impl ReadPath {
             max_time: Duration::from_millis(self.limits.max_time_ms),
             count_filter: None,
         };
-        let result = read_page(&self.client, &self.db, read, ctx.roles.contains(Role::SERVICE)).await?;
+        let result = read_page(&self.client, &self.db, read, ctx.roles.contains(Role::SERVICE), None).await?;
         let Some(raw) = result.documents.first() else { return Ok(None) };
         let stored = RawDocument::new(raw.as_bytes()).map_err(|_| internal())?.to_document();
         let visible = project_readable(&readable, &stored)?;

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use canopy_data::{CountMode, FindRequest, ReadPath, from_driver_error, validate_collection_name};
-use canopy_engine::Principal;
+use canopy_engine::{Ct, Principal};
 use canopy_mongo::mongodb::bson::{Bson, Document, doc};
 use canopy_mongo::to_bson;
 use canopy_policy::{Operation, PolicyEngine};
@@ -32,6 +32,7 @@ struct Cursor {
 
 struct FindCursor {
     request: FindRequest,
+    snapshot: Option<Ct>,
     remaining: Option<u64>,
     query_bytes: usize,
 }
@@ -42,7 +43,11 @@ impl FindCursor {
         self.request.limit = Some(
             self.remaining.and_then(|n| u32::try_from(n).ok()).map_or(page_limit, |n| n.min(page_limit)),
         );
-        let page = path.find_bounded(caller, self.request.clone(), BUFFER_BYTES).await.map_err(mapped)?;
+        let page = path
+            .find_bounded_at(caller, self.request.clone(), BUFFER_BYTES, self.snapshot)
+            .await
+            .map_err(mapped)?;
+        self.snapshot = Some(page.ct);
         let documents = page.documents().map_err(mapped)?;
         if let Some(remaining) = &mut self.remaining {
             *remaining = remaining.saturating_sub(documents.len() as u64);
@@ -194,6 +199,7 @@ impl Reads {
                     _ => return Err(bad("filter must be a document")),
                 };
                 let mut state = FindCursor {
+                    snapshot: None,
                     request: FindRequest {
                         collection: collection.to_owned(),
                         filter,
@@ -342,7 +348,8 @@ impl Reads {
     async fn get_more(&mut self, principal: &Principal, body: &Document) -> Result<Document> {
         let collection = string(body, "collection")?;
         let id = cursor_number(body.get("getMore"))?;
-        let batch_size = batch_size(body)?;
+        let batch_size =
+            number(body, "batchSize")?.and_then(|size| usize::try_from(size).ok()).unwrap_or(usize::MAX);
         if !self.cursors.get(&id).is_some_and(|cursor| cursor.collection == collection) {
             return Err(cursor_not_found());
         }
