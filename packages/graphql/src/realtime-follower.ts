@@ -56,14 +56,17 @@ interface Cached {
   readonly members: Set<string>
 }
 
+const MAX_RECONNECT_DELAY_MS = 30_000
+
 function changedDocument(
   doc: Document,
   message: Extract<SequencedMessage, { t: "changed" }>,
 ): Document {
   if (message.replace && message.d !== undefined) return message.d
   const next = { ...doc, ...message.set }
-  for (const field of message.unset ?? []) delete next[field]
-  return next
+  if (message.unset === undefined || message.unset.length === 0) return next
+  const unset = new Set(message.unset)
+  return Object.fromEntries(Object.entries(next).filter(([field]) => !unset.has(field)))
 }
 
 // The codec drops unknown message types, which still consume sequence positions.
@@ -422,13 +425,12 @@ export class RealtimeFollower {
     this.disconnect(true)
     for (const [id, sub] of this.subscriptions) this.reset(id, sub)
     const backoff = Math.min(10_000, 250 * 2 ** Math.min(this.attempt++, 6))
-    this.timer = setTimeout(
-      () => {
-        this.timer = undefined
-        this.connect()
-      },
-      Math.min(2_147_483_647, Math.max(delay, backoff)),
-    )
+    const boundedDelay =
+      delay < MAX_RECONNECT_DELAY_MS ? Math.max(delay, backoff) : MAX_RECONNECT_DELAY_MS
+    this.timer = setTimeout(() => {
+      this.timer = undefined
+      this.connect()
+    }, boundedDelay)
   }
 
   /** Stops the follower and releases the realtime session. */

@@ -6,32 +6,32 @@ export interface FieldMap {
   readonly fields: ReadonlyMap<string, string>
 }
 
-const OPERATORS: Readonly<Record<string, string>> = {
-  eq: "$eq",
-  ne: "$ne",
-  gt: "$gt",
-  gte: "$gte",
-  lt: "$lt",
-  lte: "$lte",
-  in: "$in",
-  nin: "$nin",
-  exists: "$exists",
-  regex: "$regex",
-  options: "$options",
-}
+const OPERATORS = new Map([
+  ["eq", "$eq"],
+  ["ne", "$ne"],
+  ["gt", "$gt"],
+  ["gte", "$gte"],
+  ["lt", "$lt"],
+  ["lte", "$lte"],
+  ["in", "$in"],
+  ["nin", "$nin"],
+  ["exists", "$exists"],
+  ["regex", "$regex"],
+  ["options", "$options"],
+])
 
 type Input = Readonly<Record<string, unknown>>
 
 function condition(ops: Input): Record<string, unknown> | undefined {
-  const out: Record<string, unknown> = {}
+  const out = new Map<string, unknown>()
   for (const [name, value] of Object.entries(ops)) {
     if (value === undefined) continue
-    const operator = OPERATORS[name]
+    const operator = OPERATORS.get(name)
     if (operator === undefined) continue
     if (name === "options" && ops["regex"] === undefined) continue
-    out[operator] = value
+    out.set(operator, value)
   }
-  return Object.keys(out).length === 0 ? undefined : out
+  return out.size === 0 ? undefined : Object.fromEntries(out)
 }
 
 /**
@@ -44,7 +44,7 @@ export function toMongoFilter(
   map: FieldMap,
 ): Record<string, unknown> {
   if (input === null || input === undefined) return {}
-  const base: Record<string, unknown> = {}
+  const base = new Map<string, unknown>()
   const extra: Record<string, unknown>[] = []
   for (const [key, value] of Object.entries(input)) {
     if (value === undefined || value === null) continue
@@ -61,9 +61,9 @@ export function toMongoFilter(
     const field = map.fields.get(key)
     if (field === undefined || !isDocument(value)) continue
     const ops = condition(value)
-    if (ops !== undefined) base[field] = ops
+    if (ops !== undefined) base.set(field, ops)
   }
-  const parts = Object.keys(base).length > 0 ? [base, ...extra] : extra
+  const parts = base.size > 0 ? [Object.fromEntries(base), ...extra] : extra
   if (parts.length === 0) return {}
   if (parts.length === 1) return parts[0] as Record<string, unknown>
   return { $and: parts }
@@ -75,20 +75,18 @@ export function toMongoSort(
     readonly { readonly field: string; readonly direction?: string | null }[] | null | undefined,
 ): Record<string, 1 | -1> | undefined {
   if (input === null || input === undefined || input.length === 0) return undefined
-  const out: Record<string, 1 | -1> = {}
-  for (const key of input) out[key.field] = key.direction === "DESC" ? -1 : 1
-  return out
+  return Object.fromEntries(input.map((key) => [key.field, key.direction === "DESC" ? -1 : 1]))
 }
 
 /** Renames the keys of an input object from GraphQL names to document fields. */
 export function renameFields(input: Input, map: FieldMap): Record<string, unknown> {
-  const out: Record<string, unknown> = {}
+  const out = new Map<string, unknown>()
   for (const [key, value] of Object.entries(input)) {
     if (value === undefined) continue
     const field = map.fields.get(key)
-    if (field !== undefined) out[field] = value
+    if (field !== undefined) out.set(field, value)
   }
-  return out
+  return Object.fromEntries(out)
 }
 
 /**
@@ -96,10 +94,11 @@ export function renameFields(input: Input, map: FieldMap): Record<string, unknow
  * Extended JSON update operators, merged with the typed ones.
  */
 export function toMongoUpdate(input: Input, map: FieldMap): Record<string, unknown> {
-  const out: Record<string, Record<string, unknown>> = {}
+  const out = new Map<string, unknown>()
   const merge = (operator: string, values: Record<string, unknown>): void => {
     if (Object.keys(values).length === 0) return
-    out[operator] = { ...out[operator], ...values }
+    const previous = out.get(operator)
+    out.set(operator, { ...(isDocument(previous) ? previous : {}), ...values })
   }
   const set = input["set"]
   if (isDocument(set)) merge("$set", renameFields(set, map))
@@ -113,13 +112,13 @@ export function toMongoUpdate(input: Input, map: FieldMap): Record<string, unkno
     if (!isDocument(raw)) throw new TypeError("raw must be an update document")
     for (const [operator, values] of Object.entries(raw)) {
       if (!isDocument(values)) {
-        out[operator] = values as Record<string, unknown>
+        out.set(operator, values)
         continue
       }
       merge(operator, values)
     }
   }
-  return out
+  return Object.fromEntries(out)
 }
 
 /** Builds a document from an insert input: typed fields renamed, plus the open `_extra` fields. */
