@@ -273,7 +273,14 @@ async fn sends_every_operation_with_expected_target_headers_and_body() {
     backend.abort_multipart(KEY, &upload).await.unwrap();
     assert_eq!(backend.sweep(0).await.unwrap(), 0);
 
-    let requests = server.await.unwrap();
+    let mut server = server;
+    let requests = match tokio::time::timeout(Duration::from_secs(5), &mut server).await {
+        Ok(requests) => requests.unwrap(),
+        Err(_) => {
+            server.abort();
+            panic!("The mock did not receive every request");
+        }
+    };
     let targets = [
         ("PUT", ""),
         ("GET", ""),
@@ -413,9 +420,14 @@ async fn returns_first_download_chunk_before_the_response_finishes() {
     });
     tokio::time::timeout(Duration::from_secs(5), async {
         let mut stream = backend.get("key", Some(ByteRange { start: 1, end: 4 })).await.unwrap();
-        assert_eq!(stream.next().await.unwrap().unwrap(), b"bc");
+        let first = stream.next().await.unwrap().unwrap();
+        assert!(!first.is_empty() && b"bc".starts_with(&first));
         send_rest.send(()).unwrap();
-        assert_eq!(stream.try_concat().await.unwrap(), b"de");
+        let mut bytes = first;
+        while let Some(chunk) = stream.next().await {
+            bytes.extend(chunk.unwrap());
+        }
+        assert_eq!(bytes, b"bcde");
     })
     .await
     .unwrap();

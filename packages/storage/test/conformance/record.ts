@@ -549,6 +549,12 @@ function fileBody(bytes: Buffer) {
   return Buffer.from(body).equals(bytes) ? { body } : { bodyBase64: bytes.toString("base64") }
 }
 
+function canonicalBackendKey(key: string, index: number): string {
+  const separator = key.indexOf("/")
+  if (separator <= 0 || separator === key.length - 1) throw new Error("Invalid storage backend key")
+  return `${key.slice(0, separator + 1)}<backend-id-${index}>`
+}
+
 async function captureCase(
   client: MongoClient,
   fixture: Fixture,
@@ -726,7 +732,7 @@ async function captureCase(
                   throw new Error(`Unexpected storage document in ${spec.id}`)
                 return BSON.EJSON.stringify(document, { relaxed: false })
                   .replace(_id.toHexString(), `<object-id-${index + 1}>`)
-                  .replace(key, `${document["bucket"]}/<backend-id-${index + 1}>`)
+                  .replace(key, canonicalBackendKey(key, index + 1))
                   .replace(
                     /"(createdAt|updatedAt)":\{"\$date":\{"\$numberLong":"\d+"\}\}/g,
                     (_, field: string) => `"${field}":{"$date":{"$numberLong":"<${field}>"}}`,
@@ -753,7 +759,7 @@ async function captureCase(
           return []
         const id = keys.findIndex((doc) => doc["key"] === key) + 1
         if (id === 0) throw new Error("Variant without a source")
-        const canonical = `${keys[id - 1]?.["bucket"]}/<backend-id-${id}>`
+        const canonical = canonicalBackendKey(key, id)
         return [
           JSON.stringify({
             _id: String(_id).replace(key, canonical),

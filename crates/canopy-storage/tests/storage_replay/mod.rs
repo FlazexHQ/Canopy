@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::panic::{AssertUnwindSafe, resume_unwind};
+use std::path::{Path, PathBuf};
 
 use base64ct::{Base64, Encoding as _};
 use canopy_http::{Request, Response};
@@ -7,6 +8,7 @@ use canopy_mongo::mongodb::bson::{Document as BsonDocument, doc};
 use canopy_mongo::mongodb::options::IndexOptions;
 use canopy_mongo::mongodb::{Client, IndexModel};
 use canopy_protocol::json::{Json, write_json};
+use futures_util::FutureExt as _;
 
 use crate::common::{self, directory_of, entries, get, list, read_json, scratch_name};
 
@@ -65,7 +67,14 @@ fn replace_dates(body: &str, field: &str) -> String {
         out.push_str(&rest[..start]);
         let tail = &rest[start..];
         match tail.find('"') {
-            Some(end) if tail[..end].ends_with('Z') && tail[..end].contains('T') => {
+            Some(end)
+                if end == b"0000-00-00T00:00:00.000Z".len()
+                    && tail.as_bytes()[..end].iter().zip(b"0000-00-00T00:00:00.000Z").all(
+                        |(actual, pattern)| {
+                            if *pattern == b'0' { actual.is_ascii_digit() } else { actual == pattern }
+                        },
+                    ) =>
+            {
                 out.push_str(&format!("<{field}>"));
                 rest = &tail[end..];
             }
@@ -74,6 +83,13 @@ fn replace_dates(body: &str, field: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+#[test]
+fn only_canonical_timestamps_are_hidden() {
+    let body = r#"{"expiresAt":"TbogusZ","valid":{"expiresAt":"2026-11-30T12:00:00.000Z"}}"#;
+    let expected = r#"{"expiresAt":"TbogusZ","valid":{"expiresAt":"<expiresAt>"}}"#;
+    assert_eq!(replace_dates(body, "expiresAt"), expected);
 }
 
 fn json_string(json: &Json) -> String {
@@ -100,6 +116,7 @@ fn request_of(fixture: &Json, recorded: &Json, seen: &Seen) -> Request {
         }
     }
     for (name, value) in recorded.get("headers").map_or(&[][..], |_| entries(recorded, "headers")) {
+        request.headers.retain(|(key, _)| !key.eq_ignore_ascii_case(name));
         request = request.with_header(name.clone(), seen.fill(&json_string(value), fixture));
     }
     if let Some(Json::String(body)) = recorded.get("body") {
@@ -121,6 +138,21 @@ fn request_of(fixture: &Json, recorded: &Json, seen: &Seen) -> Request {
         request = request.with_body(bytes);
     }
     request
+}
+
+#[test]
+fn step_headers_override_caller_headers_ignoring_case() {
+    let fixture = canopy_protocol::json::parse_json(
+        r#"{"expiredToken":"","callers":{"alice":{"apikey":"original","Authorization":"Bearer token"}}}"#,
+    )
+    .unwrap();
+    let step = canopy_protocol::json::parse_json(
+        r#"{"caller":"alice","method":"GET","target":"/object","headers":{"ApiKey":"override"}}"#,
+    )
+    .unwrap();
+    let request = request_of(&fixture, &step, &Seen::default());
+    assert_eq!(request.header("apikey").as_deref(), Some("override"));
+    assert_eq!(request.header("authorization").as_deref(), Some("Bearer token"));
 }
 
 async fn state(client: &Client, meta: &str) -> Vec<String> {
@@ -231,6 +263,14 @@ fn compare_images(folder: &Path, bytes: &[u8], oracle: &str) -> Result<(), Strin
     if output.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&output.stderr).into_owned()) }
 }
 
+struct ScratchDirectory(PathBuf);
+
+impl Drop for ScratchDirectory {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Compares the recorded handler responses or their HTTP wire representation.
 pub(crate) async fn replay<Handler>(
     client: &Client,
@@ -252,164 +292,174 @@ pub(crate) async fn replay<Handler>(
             let id = format!("{}.{}", common::text(&group, "group"), common::text(case, "id"));
             let database = scratch_name("canopy_storage_rs");
             let meta = format!("{database}_meta");
-            client
-                .database(&meta)
-                .collection::<BsonDocument>("storage_objects")
-                .create_index(
-                    IndexModel::builder()
-                        .keys(doc! { "bucket": 1, "path": 1 })
-                        .options(IndexOptions::builder().unique(true).build())
-                        .build(),
-                )
-                .await
-                .expect("an index");
-            let rate_limited = matches!(case.get("rateLimited"), Some(Json::Bool(true)));
-            let folder = std::env::temp_dir().join(scratch_name("canopy_storage_replay"));
-            let handler = start(&database, &meta, &folder, rate_limited).await;
-            let mut seen = Seen::default();
-            let mut image_lengths = BTreeMap::new();
-            for (index, step) in list(case, "steps").iter().enumerate() {
-                let recorded_request = get(step, "request");
-                let request = request_of(fixture, recorded_request, &seen);
-                let head = request.method == "HEAD";
-                let hidden = folder.join("hidden-source");
-                let source = if matches!(recorded_request.get("cacheProbe"), Some(Json::Bool(true))) {
-                    let object = client
-                        .database(&meta)
-                        .collection::<BsonDocument>("storage_objects")
-                        .find_one(doc! {})
-                        .await
-                        .expect("find a source")
-                        .expect("cache probe source");
-                    let source = folder.join("objects").join(object.get_str("key").expect("source key"));
-                    std::fs::rename(&source, &hidden).expect("hide the source");
-                    Some(source)
-                } else {
-                    None
-                };
-                let answer = send(&handler, request).await;
-                if let Some(source) = source {
-                    std::fs::rename(&hidden, source).expect("restore the source");
-                }
-                let Some(answer) = answer else {
-                    problems.push(format!("{id}[{index}]: not owned"));
-                    continue;
-                };
-                let Response { status, headers, body } = answer;
-                let header = |name: &str| {
-                    headers
+            let scratch = ScratchDirectory(std::env::temp_dir().join(scratch_name("canopy_storage_replay")));
+            std::fs::create_dir(&scratch.0).expect("create scratch directory");
+            let outcome = AssertUnwindSafe(async {
+                client
+                    .database(&meta)
+                    .collection::<BsonDocument>("storage_objects")
+                    .create_index(
+                        IndexModel::builder()
+                            .keys(doc! { "bucket": 1, "path": 1 })
+                            .options(IndexOptions::builder().unique(true).build())
+                            .build(),
+                    )
+                    .await
+                    .expect("an index");
+                let rate_limited = matches!(case.get("rateLimited"), Some(Json::Bool(true)));
+                let folder = scratch.0.as_path();
+                let handler = start(&database, &meta, folder, rate_limited).await;
+                let mut seen = Seen::default();
+                let mut image_lengths = BTreeMap::new();
+                for (index, step) in list(case, "steps").iter().enumerate() {
+                    let recorded_request = get(step, "request");
+                    let request = request_of(fixture, recorded_request, &seen);
+                    let head = request.method == "HEAD";
+                    let hidden = folder.join("hidden-source");
+                    let source = if matches!(recorded_request.get("cacheProbe"), Some(Json::Bool(true))) {
+                        let object = client
+                            .database(&meta)
+                            .collection::<BsonDocument>("storage_objects")
+                            .find_one(doc! {})
+                            .await
+                            .expect("find a source")
+                            .expect("cache probe source");
+                        let source = folder.join("objects").join(object.get_str("key").expect("source key"));
+                        std::fs::rename(&source, &hidden).expect("hide the source");
+                        Some(source)
+                    } else {
+                        None
+                    };
+                    let answer = send(&handler, request).await;
+                    if let Some(source) = source {
+                        std::fs::rename(&hidden, source).expect("restore the source");
+                    }
+                    let Some(answer) = answer else {
+                        problems.push(format!("{id}[{index}]: not owned"));
+                        continue;
+                    };
+                    let Response { status, headers, body } = answer;
+                    let header = |name: &str| {
+                        headers
+                            .iter()
+                            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+                            .map(|(_, value)| value.clone())
+                    };
+                    let body_text = String::from_utf8_lossy(&body).into_owned();
+                    if let Some(etag) = header("etag") {
+                        seen.etag = Some(etag);
+                    }
+                    if let Some(at) = body_text.find("token=") {
+                        let token: String =
+                            body_text[at + 6..].chars().take_while(|c| *c != '"' && *c != '&').collect();
+                        seen.token = Some(token);
+                    }
+                    if body_text.contains("\"partSize\"")
+                        && let Some(at) = body_text.find("{\"id\":\"")
+                    {
+                        let upload: String = body_text[at + 7..].chars().take_while(|c| *c != '"').collect();
+                        seen.upload = Some(upload);
+                    }
+                    let expected = step.get("rustResponse").unwrap_or_else(|| get(step, "response"));
+                    let image = step.get("rustResponse").is_none()
+                        && matches!(step.get("image"), Some(Json::Bool(true)));
+                    let mut mismatch = Vec::new();
+                    if status as f64 != number(expected, "status") {
+                        mismatch.push(format!("status {status}, expected {}", number(expected, "status")));
+                    }
+                    let recorded: BTreeMap<String, String> = entries(expected, "headers")
                         .iter()
-                        .find(|(key, _)| key.eq_ignore_ascii_case(name))
-                        .map(|(_, value)| value.clone())
-                };
-                let body_text = String::from_utf8_lossy(&body).into_owned();
-                if let Some(etag) = header("etag") {
-                    seen.etag = Some(etag);
-                }
-                if let Some(at) = body_text.find("token=") {
-                    let token: String =
-                        body_text[at + 6..].chars().take_while(|c| *c != '"' && *c != '&').collect();
-                    seen.token = Some(token);
-                }
-                if body_text.contains("\"partSize\"")
-                    && let Some(at) = body_text.find("{\"id\":\"")
-                {
-                    let upload: String = body_text[at + 7..].chars().take_while(|c| *c != '"').collect();
-                    seen.upload = Some(upload);
-                }
-                let expected = step.get("rustResponse").unwrap_or_else(|| get(step, "response"));
-                let image =
-                    step.get("rustResponse").is_none() && matches!(step.get("image"), Some(Json::Bool(true)));
-                let mut mismatch = Vec::new();
-                if status as f64 != number(expected, "status") {
-                    mismatch.push(format!("status {status}, expected {}", number(expected, "status")));
-                }
-                let recorded: BTreeMap<String, String> = entries(expected, "headers")
-                    .iter()
-                    .map(|(name, value)| (name.clone(), json_string(value)))
-                    .collect();
-                for (name, value) in &recorded {
-                    let actual = header(name).map(|actual| seen.hide(&actual));
-                    if image && name == "content-length" {
-                        let length = actual.as_deref().and_then(|value| value.parse::<usize>().ok());
-                        let tag = header("etag").unwrap_or_default();
-                        let matches_length = if head {
-                            length.is_some_and(|length| {
-                                length > 0
-                                    && image_lengths.get(&tag).is_none_or(|expected| *expected == length)
-                            })
-                        } else {
-                            image_lengths.insert(tag, body.len());
-                            length == Some(body.len())
-                        };
-                        if !matches_length {
-                            mismatch.push(format!("invalid encoded image length: {actual:?}"));
-                        }
-                    } else if actual.as_deref() != Some(value.as_str()) {
-                        mismatch.push(format!("header {name}: {actual:?}, expected {value:?}"));
-                    }
-                }
-                for (name, value) in &headers {
-                    let interesting = name.starts_with("access-control-")
-                        || matches!(
-                            name.as_str(),
-                            "content-range" | "content-disposition" | "retry-after" | "etag"
-                        );
-                    if interesting && !recorded.contains_key(name) {
-                        mismatch.push(format!("unexpected header {name}: {value}"));
-                    }
-                }
-                if on_wire && (head || number(expected, "status") == 304.0) {
-                    if !body.is_empty() {
-                        mismatch.push("an HTTP response without a body carried bytes".to_owned());
-                    }
-                } else {
-                    match (expected.get("body"), expected.get("bodyBase64")) {
-                        (Some(Json::String(text)), _) => {
-                            let actual = seen.hide(&body_text);
-                            if &actual != text {
-                                mismatch.push(format!("body {actual}\n   expected {text}"));
+                        .map(|(name, value)| (name.clone(), json_string(value)))
+                        .collect();
+                    for (name, value) in &recorded {
+                        let actual = header(name).map(|actual| seen.hide(&actual));
+                        if image && name == "content-length" {
+                            let length = actual.as_deref().and_then(|value| value.parse::<usize>().ok());
+                            let tag = header("etag").unwrap_or_default();
+                            let matches_length = if head {
+                                length.is_some_and(|length| {
+                                    length > 0
+                                        && image_lengths.get(&tag).is_none_or(|expected| *expected == length)
+                                })
+                            } else {
+                                image_lengths.insert(tag, body.len());
+                                length == Some(body.len())
+                            };
+                            if !matches_length {
+                                mismatch.push(format!("invalid encoded image length: {actual:?}"));
                             }
+                        } else if actual.as_deref() != Some(value.as_str()) {
+                            mismatch.push(format!("header {name}: {actual:?}, expected {value:?}"));
                         }
-                        (_, Some(Json::String(encoded))) if image => {
-                            if let Err(error) = compare_images(&folder, &body, encoded) {
-                                mismatch.push(error);
+                    }
+                    for (name, value) in &headers {
+                        let interesting = name.starts_with("access-control-")
+                            || matches!(
+                                name.as_str(),
+                                "content-range" | "content-disposition" | "retry-after" | "etag"
+                            );
+                        if interesting && !recorded.contains_key(name) {
+                            mismatch.push(format!("unexpected header {name}: {value}"));
+                        }
+                    }
+                    if on_wire && (head || number(expected, "status") == 304.0) {
+                        if !body.is_empty() {
+                            mismatch.push("an HTTP response without a body carried bytes".to_owned());
+                        }
+                    } else {
+                        match (expected.get("body"), expected.get("bodyBase64")) {
+                            (Some(Json::String(text)), _) => {
+                                let actual = seen.hide(&body_text);
+                                if &actual != text {
+                                    mismatch.push(format!("body {actual}\n   expected {text}"));
+                                }
                             }
+                            (_, Some(Json::String(encoded))) if image => {
+                                if let Err(error) = compare_images(folder, &body, encoded) {
+                                    mismatch.push(error);
+                                }
+                            }
+                            (_, Some(Json::String(encoded))) if Base64::encode_string(&body) != *encoded => {
+                                mismatch.push("binary body differs".to_owned());
+                            }
+                            _ => {}
                         }
-                        (_, Some(Json::String(encoded))) if Base64::encode_string(&body) != *encoded => {
-                            mismatch.push("binary body differs".to_owned());
-                        }
-                        _ => {}
+                    }
+                    if !mismatch.is_empty() {
+                        problems.push(format!(
+                            "{id}[{index}] {} {}:\n  {}",
+                            common::text(get(step, "request"), "method"),
+                            common::text(get(step, "request"), "target"),
+                            mismatch.join("\n  ")
+                        ));
                     }
                 }
-                if !mismatch.is_empty() {
-                    problems.push(format!(
-                        "{id}[{index}] {} {}:\n  {}",
-                        common::text(get(step, "request"), "method"),
-                        common::text(get(step, "request"), "target"),
-                        mismatch.join("\n  ")
-                    ));
+                if let Some(expected) = case.get("state") {
+                    let actual = state(client, &meta).await;
+                    let wanted: Vec<String> =
+                        list(expected, "storage_objects").iter().map(json_string).collect();
+                    if actual != wanted {
+                        problems.push(format!("{id} state:\n  {actual:?}\n  expected {wanted:?}"));
+                    }
                 }
-            }
-            if let Some(expected) = case.get("state") {
-                let actual = state(client, &meta).await;
-                let wanted: Vec<String> = list(expected, "storage_objects").iter().map(json_string).collect();
-                if actual != wanted {
-                    problems.push(format!("{id} state:\n  {actual:?}\n  expected {wanted:?}"));
+                if let Some(expected) = case.get("state").and_then(|state| state.get("storage_variants")) {
+                    let actual = variant_state(client, &meta, folder).await;
+                    let Json::Array(expected) = expected else { panic!("variant state must be an array") };
+                    let wanted: Vec<_> = expected.iter().map(json_string).collect();
+                    if actual != wanted {
+                        problems.push(format!("{id} variants:\n  {actual:?}\n  expected {wanted:?}"));
+                    }
                 }
+            })
+            .catch_unwind()
+            .await;
+            let data_cleanup = client.database(&database).drop().await;
+            let meta_cleanup = client.database(&meta).drop().await;
+            if let Err(panic) = outcome {
+                resume_unwind(panic);
             }
-            if let Some(expected) = case.get("state").and_then(|state| state.get("storage_variants")) {
-                let actual = variant_state(client, &meta, &folder).await;
-                let Json::Array(expected) = expected else { panic!("variant state must be an array") };
-                let wanted: Vec<_> = expected.iter().map(json_string).collect();
-                if actual != wanted {
-                    problems.push(format!("{id} variants:\n  {actual:?}\n  expected {wanted:?}"));
-                }
-            }
-            drop(handler);
-            let _ = client.database(&database).drop().await;
-            let _ = client.database(&meta).drop().await;
-            let _ = std::fs::remove_dir_all(&folder);
+            data_cleanup.expect("drop application database");
+            meta_cleanup.expect("drop metadata database");
         }
     }
     assert!(cases >= 55, "only {cases} cases were read");
