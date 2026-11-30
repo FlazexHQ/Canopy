@@ -84,16 +84,11 @@ async fn dispatch(
     if command == "findAndModify" {
         let (request, selection) = find_and_modify(collection, body)?;
         let mutations = mutation_ids(body, 1)?;
+        let mutation = mutations.first().map(String::as_str);
         let outcome = writes
-            .execute_transactional_until(
-                &caller,
-                &request,
-                Some(&selection),
-                mutations.first().map(String::as_str),
-                deadline,
-            )
+            .execute_transactional_until(&caller, &request, Some(&selection), mutation, deadline)
             .await
-            .map_err(mapped)?;
+            .map_err(|error| write_failure(error, mutation.is_some()))?;
         return modified_reply(outcome, request.op());
     }
 
@@ -138,10 +133,11 @@ async fn dispatch(
                 }
             }
             Err(failure)
-                if (mutation.is_some() && failure.code() == ErrorCode::Conflict)
+                if (mutation.is_some()
+                    && matches!(failure.code(), ErrorCode::Conflict | ErrorCode::Unavailable))
                     || (deadline.is_some() && failure.code() == ErrorCode::Timeout) =>
             {
-                return Err(mapped(failure));
+                return Err(write_failure(failure, mutation.is_some()));
             }
             Err(failure) => {
                 let mut failure = mapped(failure);
@@ -354,6 +350,35 @@ fn bad(message: impl Into<String>) -> Document {
 
 fn unauthorized() -> Document {
     error(13, "Unauthorized", "Unauthorized")
+}
+
+fn write_failure(failure: CanopyError, retryable: bool) -> Document {
+    let label = retryable && failure.code() == ErrorCode::Unavailable;
+    let mut reply = mapped(failure);
+    if label {
+        reply.insert("errorLabels", ["RetryableWriteError"]);
+    }
+    reply
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_eligible_transient_write_failures_carry_a_retry_label() {
+        let transient = || CanopyError::new(ErrorCode::Unavailable, "MongoDB is unavailable");
+        let retryable = write_failure(transient(), true);
+        assert_eq!(retryable.get_i32("code").ok(), Some(6));
+        assert_eq!(
+            retryable.get_array("errorLabels").ok().map(Vec::as_slice),
+            Some(&[Bson::String("RetryableWriteError".to_owned())][..])
+        );
+        assert!(!write_failure(transient(), false).contains_key("errorLabels"));
+        assert!(
+            !write_failure(CanopyError::invalid_query("Invalid write"), true).contains_key("errorLabels")
+        );
+    }
 }
 
 fn mapped(failure: CanopyError) -> Document {
