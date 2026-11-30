@@ -1,5 +1,5 @@
 import { amendConfig, type ResolvedConfig } from "@canopy/config"
-import { hashCollection, type PolicySet } from "@canopy/policy"
+import { createPolicySet, hashCollection, type PolicySet } from "@canopy/policy"
 import { directoryPolicies } from "@canopy/realtime"
 import {
   AuditLog,
@@ -22,20 +22,26 @@ export interface CreateControlPlaneOptions extends Pick<
 
 async function publishPolicies(store: PolicyStore, local: PolicySet): Promise<void> {
   const actor = { type: "system", id: "canopy-control" } as const
-  const { stored } = await store.all()
+  const { definitions, stored } = await store.all()
   const contexts = await store.getContexts()
-  if (hashContexts(local.contexts) !== (contexts?.hash ?? hashContexts({}))) {
-    await store.publishContexts({
-      lookups: local.contexts,
-      expectedVersion: contexts?.version ?? 0,
-      actor,
-    })
+  const finalDefinitions = new Map([...definitions, ...local.collections])
+  createPolicySet([...finalDefinitions.values()], local.contexts)
+  const stagedLookups = { ...local.contexts, ...contexts?.lookups }
+  let contextVersion = contexts?.version ?? 0
+  let contextHash = contexts?.hash ?? hashContexts({})
+  const publishLookups = async (lookups: PolicySet["contexts"]) => {
+    if (hashContexts(lookups) === contextHash) return
+    const result = await store.publishContexts({ lookups, expectedVersion: contextVersion, actor })
+    contextVersion = result.stored.version
+    contextHash = result.stored.hash
   }
+  await publishLookups(stagedLookups)
   for (const definition of local.collections.values()) {
     const current = stored.get(definition.collection)
     if (current?.hash === hashCollection(definition)) continue
     await store.publish({ definition, expectedVersion: current?.version ?? 0, actor })
   }
+  await publishLookups(local.contexts)
 }
 
 /**
