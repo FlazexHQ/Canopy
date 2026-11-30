@@ -119,14 +119,14 @@ jobs:
         name: Generate CycloneDX SBOMs for the gateway and CLI
         shell: bash
         run: |
-          cargo install -j 2 --locked --version 0.5.10 cargo-cyclonedx
+          cargo install --locked --version 0.5.10 cargo-cyclonedx
           cargo cyclonedx --target "$RUST_TARGET" --format json --spec-version 1.6
       - name: Build and archive the gateway and CLI
         shell: bash
         run: |
           case "$RUST_TARGET" in
             *-linux-musl)
-              RUSTFLAGS="-C target-feature=+crt-static" cargo zigbuild -j 2 --release --locked -p canopyd -p canopy-cli --target "$RUST_TARGET"
+              RUSTFLAGS="-C target-feature=+crt-static" cargo zigbuild --release --locked -p canopyd -p canopy-cli --target "$RUST_TARGET"
               for binary in canopyd canopy; do
                 headers=$(readelf -l -d "target/$RUST_TARGET/release/$binary")
                 if grep -E 'INTERP|NEEDED' <<< "$headers"; then
@@ -136,10 +136,10 @@ jobs:
               done
               ;;
             *-linux-gnu)
-              cargo zigbuild -j 2 --release --locked -p canopyd -p canopy-cli --target "$RUST_TARGET.2.17"
+              cargo zigbuild --release --locked -p canopyd -p canopy-cli --target "$RUST_TARGET.2.17"
               ;;
             *)
-              cargo build -j 2 --release --locked -p canopyd -p canopy-cli --target "$RUST_TARGET"
+              cargo build --release --locked -p canopyd -p canopy-cli --target "$RUST_TARGET"
               ;;
           esac
 
@@ -206,8 +206,14 @@ jobs:
           for archive in "gateway-pack/canopyd-$RUST_TARGET.$suffix" "standalone-pack/canopy-standalone-$RUST_TARGET.$suffix"; do
             cosign sign-blob --yes --bundle "$archive.sigstore.json" "$archive"
           done
+      # Eight targets of release output do not fit the repository cache next to the CI caches, so pull requests
+      # only restore them (through the key prefix) and the nightly run on master keeps them current.
+      - if: github.event_name != 'pull_request' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/cargo-prune
+        with:
+          directories: target
       - name: Save the Cargo registry and build output
-        if: steps.cargo-cache.outputs.cache-hit != 'true'
+        if: github.event_name != 'pull_request' && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
