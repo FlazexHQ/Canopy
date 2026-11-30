@@ -660,8 +660,20 @@ fn batched_watch_updates_use_the_same_latest_image() {
     assert_eq!(
         events,
         vec![
-            (Ct(11), Op::Update, doc(r#"{"id":1,"d":{"_id":1,"ownerId":"alice","n":2}}"#)),
-            (Ct(12), Op::Update, doc(r#"{"id":1,"d":{"_id":1,"ownerId":"alice","n":2}}"#)),
+            (
+                Ct(11),
+                Op::Update,
+                doc(
+                    r#"{"id":1,"d":{"_id":1,"ownerId":"alice","n":2},"updateDescription":{"updatedFields":{"n":2},"removedFields":[],"truncatedArrays":[]}}"#
+                )
+            ),
+            (
+                Ct(12),
+                Op::Update,
+                doc(
+                    r#"{"id":1,"d":{"_id":1,"ownerId":"alice","n":2},"updateDescription":{"updatedFields":{},"removedFields":[],"truncatedArrays":[]}}"#
+                )
+            ),
             (Ct(13), Op::Delete, doc(r#"{"id":3}"#)),
         ],
     );
@@ -675,6 +687,17 @@ fn a_missing_watch_update_image_requires_resync() {
         if *target == conn && frame.text().contains(r#""reason":"missing_update_image""#)));
     let sid = h.engine.sid_of(conn).expect("watch session");
     assert!(h.engine.sessions[&sid].subs.is_empty());
+}
+
+#[test]
+fn a_missing_update_image_resyncs_a_watch_that_would_gain_the_document_in_the_batch() {
+    let (mut h, conn) = ready_watch();
+    let insert = event(Op::Insert, 4, Some(r#"{"_id":4,"ownerId":"alice","n":0}"#), 11);
+    let mut update = event(Op::Update, 4, None, 12);
+    update.diff = Some(crate::event::Diff { set: doc(r#"{"n":1}"#), unset: Vec::new() });
+    let outputs = watch_lookup(&mut h, vec![insert, update], &[Value::Int32(4)], Vec::new());
+    assert!(matches!(&outputs[..], [Output::Frame { conn: target, frame }]
+        if *target == conn && frame.text().contains(r#""reason":"missing_update_image""#)));
 }
 
 fn ready_watch() -> (Harness, ConnId) {

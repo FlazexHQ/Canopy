@@ -1090,7 +1090,7 @@ impl Engine {
                             let doc = project(sub.projection.as_ref(), &member.doc);
                             if session.watch {
                                 if let Some(event) = &origin {
-                                    session.watch_event(event, event.op, Some(&doc), out);
+                                    session.watch_event(event, event.op, Some(&doc), None, out);
                                 }
                                 return;
                             }
@@ -1098,13 +1098,14 @@ impl Engine {
                         });
                     }
                 }
-                Note::Changed { to, key, member, ct, origin, changed } => {
+                Note::Changed { to, key, member, ct, origin, changed, previous } => {
                     for listener in to.iter() {
                         self.for_listener(*listener, |session, coll, sub, s, memo, out| {
                             let doc = project(sub.projection.as_ref(), &member.doc);
                             if session.watch {
                                 if let Some(event) = &origin {
-                                    session.watch_event(event, event.op, Some(&doc), out);
+                                    let previous = project(sub.projection.as_ref(), &previous);
+                                    session.watch_event(event, event.op, Some(&doc), Some(&previous), out);
                                 }
                                 return;
                             }
@@ -1129,7 +1130,7 @@ impl Engine {
                         self.for_listener(*listener, |session, coll, _, s, memo, out| {
                             if session.watch {
                                 if let Some(event) = &origin {
-                                    session.watch_event(event, Op::Delete, None, out);
+                                    session.watch_event(event, Op::Delete, None, None, out);
                                 }
                                 return;
                             }
@@ -1856,16 +1857,25 @@ impl Engine {
             })
             .collect();
         let mut uncertain = HashSet::new();
+        let mut missing = HashSet::new();
         for event in pending.batch.events.iter_mut().filter(|e| e.coll == coll && e.op == Op::Update) {
             if matches!(event.post, Post::Unknown) {
                 let image = found.get(&event.key).cloned();
                 if image.is_none() {
                     uncertain.extend(self.registry.candidates(event));
+                    missing.insert(event.key.clone());
                 }
                 event.post = match image {
                     Some(image) => Post::Doc(image),
                     None => Post::Gone,
                 };
+            }
+        }
+        if !missing.is_empty() {
+            for event in &pending.batch.events {
+                if missing.contains(&event.key) && matches!(event.post, Post::Doc(_)) {
+                    uncertain.extend(self.registry.candidates(event));
+                }
             }
         }
         let complete = pending.lookups.is_empty();

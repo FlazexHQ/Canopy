@@ -327,6 +327,7 @@ impl Session {
         event: &crate::Event,
         op: crate::Op,
         doc: Option<&Document>,
+        previous: Option<&Document>,
         out: &mut Vec<Output>,
     ) {
         let Some(conn) = self.conn.filter(|_| !self.dropped) else { return };
@@ -334,6 +335,25 @@ impl Session {
         image.insert("id", event.id.clone());
         if let Some(doc) = doc {
             image.insert("d", Value::Document(doc.clone()));
+            if op == crate::Op::Update {
+                let mut fields = Document::new();
+                for (key, value) in doc.iter() {
+                    if key != "_id" && previous.and_then(|before| before.get(key)) != Some(value) {
+                        fields.insert(key, value.clone());
+                    }
+                }
+                let removed = previous
+                    .into_iter()
+                    .flat_map(Document::iter)
+                    .filter(|(key, _)| doc.get(key).is_none())
+                    .map(|(key, _)| Value::String(key.to_owned()))
+                    .collect();
+                let mut description = Document::new();
+                description.insert("updatedFields", Value::Document(fields));
+                description.insert("removedFields", Value::Array(removed));
+                description.insert("truncatedArrays", Value::Array(Vec::new()));
+                image.insert("updateDescription", Value::Document(description));
+            }
         }
         let Ok(image) = canopy_protocol::bson::encode_document(&image) else {
             self.send_head(Head::new("resync").finish(), out);

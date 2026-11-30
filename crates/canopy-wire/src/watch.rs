@@ -253,6 +253,12 @@ impl Watch {
                 let Some(Bson::Document(document)) = image.remove("d") else { return Err(lost()) };
                 event.insert("fullDocument", document);
             }
+            if frame.op == Op::Update {
+                let Some(Bson::Document(description)) = image.remove("updateDescription") else {
+                    return Err(lost());
+                };
+                event.insert("updateDescription", description);
+            }
             let bytes = event.to_vec().map_err(|_| lost())?;
             if bytes.len() >= 16 * 1024 * 1024 {
                 return Err(lost());

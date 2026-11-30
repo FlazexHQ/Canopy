@@ -125,6 +125,7 @@ pub(crate) enum Note {
         ct: Ct,
         origin: Option<Arc<Event>>,
         changed: bool,
+        previous: Arc<Document>,
     },
     /// A document left the result.
     Removed {
@@ -511,7 +512,7 @@ impl Observer {
         member: &Member,
         ct: Ct,
         origin: Option<&Arc<Event>>,
-        changed: bool,
+        change: (&Arc<Document>, bool),
         out: &mut Vec<Note>,
     ) {
         if !self.muted && !self.listeners.is_empty() {
@@ -521,7 +522,8 @@ impl Observer {
                 member: member.clone(),
                 ct,
                 origin: origin.cloned(),
-                changed,
+                changed: change.1,
+                previous: Arc::clone(change.0),
             });
         }
     }
@@ -884,7 +886,14 @@ impl Observer {
                     if changed && let Members::Filter(members) = &mut self.members {
                         members.insert(event.key.clone(), member.clone());
                     }
-                    self.notify_changed(&event.key, &member, event.ct, Some(event), changed, out);
+                    self.notify_changed(
+                        &event.key,
+                        &member,
+                        event.ct,
+                        Some(event),
+                        (&previous.doc, changed),
+                        out,
+                    );
                 }
             }
             return;
@@ -988,7 +997,7 @@ impl Observer {
             match before_keys.get(key.as_str()) {
                 None => self.notify_added(key, member, ct, None, out),
                 Some(previous) if !same_doc(&previous.doc, &member.doc) => {
-                    self.notify_changed(key, member, ct, None, true, out)
+                    self.notify_changed(key, member, ct, None, (&previous.doc, true), out)
                 }
                 Some(_) => {}
             }
