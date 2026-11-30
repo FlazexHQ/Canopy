@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import express, { type ErrorRequestHandler, type Express, type Request } from "express"
 import { auth } from "express-oauth2-jwt-bearer"
+import { rateLimit } from "express-rate-limit"
 import mongoose, { isValidObjectId } from "mongoose"
 import { bundleDashboard } from "./bundle.ts"
 import type { AppConfig } from "./config.ts"
@@ -47,6 +48,9 @@ export async function createApp(config: AppConfig): Promise<HelpdeskApp> {
   const Tickets = ticketModel(connection)
   const app = express()
   app.disable("x-powered-by")
+  app.use(
+    rateLimit({ windowMs: 60_000, limit: 120, standardHeaders: "draft-8", legacyHeaders: false }),
+  )
   app.use(express.json({ limit: "16kb" }))
 
   const identity = config.identity

@@ -294,4 +294,17 @@ suite("express-dropin: the helpdesk behind the canopy-realtime sidecar", () => {
     expect(indexes).toEqual(["_id_", "ownerId_1_updatedAt_-1", "updatedAt_-1"])
     expect(sidecarLog).not.toMatch(/"level":"error"/)
   })
+
+  it("limits requests from one client across routes", async () => {
+    for (let attempt = 0; attempt < 120; attempt += 1) {
+      const response = await fetch(`${appUrl}/config.json`)
+      await response.text()
+      if (response.status === 429) break
+      expect(response.status).toBe(200)
+    }
+    const limited = await fetch(`${appUrl}/api/tickets`)
+    await limited.text()
+    expect(limited.status).toBe(429)
+    expect(limited.headers.get("retry-after")).toMatch(/^\d+$/)
+  })
 })
