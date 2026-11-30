@@ -106,6 +106,9 @@ impl S3Backend {
     /// Opens an AWS S3 or S3 compatible backend.
     pub fn new(options: S3Options) -> Result<Self, CanopyError> {
         let path_style = options.force_path_style.unwrap_or(options.endpoint.is_some());
+        if !path_style && !valid_virtual_bucket(&options.bucket) {
+            return Err(CanopyError::invalid_query("Invalid bucket name for S3 virtual host addressing"));
+        }
         let endpoint = options
             .endpoint
             .clone()
@@ -157,7 +160,11 @@ impl S3Backend {
 
     /// Builds the same object URL used for HTTP requests and signing.
     pub fn object_url(&self, key: &str, query: &[(&str, &str)]) -> Result<Url, CanopyError> {
-        let encoded = aws_encode(&format!("{}{key}", self.options.prefix), true);
+        let path = format!("{}{key}", self.options.prefix);
+        if path.split('/').any(|segment| matches!(segment, "." | "..")) {
+            return Err(CanopyError::invalid_query("The object key contains a relative path segment"));
+        }
+        let encoded = aws_encode(&path, true);
         let endpoint = &self.endpoint;
         let bucket = &self.options.bucket;
         let base = if self.path_style {
@@ -216,6 +223,18 @@ impl S3Backend {
         let code = xml_value(&text, "Code").map_or_else(String::new, |code| format!(" ({code})"));
         Err(unavailable(format!("The object store answered {status}{code}")))
     }
+}
+
+fn valid_virtual_bucket(bucket: &str) -> bool {
+    let alphanumeric = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    (3..=63).contains(&bucket.len())
+        && bucket.parse::<std::net::Ipv4Addr>().is_err()
+        && bucket.split('.').all(|label| {
+            let bytes = label.as_bytes();
+            bytes.first().copied().is_some_and(alphanumeric)
+                && bytes.last().copied().is_some_and(alphanumeric)
+                && bytes.iter().copied().all(|byte| alphanumeric(byte) || byte == b'-')
+        })
 }
 
 impl StorageBackend for S3Backend {

@@ -73,7 +73,12 @@ impl LocalBackend {
         Ok(self.uploads.join(id))
     }
 
-    async fn atomically<F, Write>(&self, target: &Path, write: Write) -> Result<(), CanopyError>
+    async fn atomically<F, Write>(
+        &self,
+        target: &Path,
+        create_parent: bool,
+        write: Write,
+    ) -> Result<(), CanopyError>
     where
         F: Future<Output = Result<File, CanopyError>>,
         Write: FnOnce(File) -> F,
@@ -84,7 +89,7 @@ impl LocalBackend {
             let file = write(file).await?;
             file.sync_data().await.map_err(io_error)?;
             drop(file);
-            if let Some(parent) = target.parent() {
+            if create_parent && let Some(parent) = target.parent() {
                 fs::create_dir_all(parent).await.map_err(io_error)?;
             }
             rename_into(&temporary, target).await.map_err(io_error)
@@ -96,8 +101,8 @@ impl LocalBackend {
         result
     }
 
-    async fn write_bytes(&self, target: &Path, body: &[u8]) -> Result<(), CanopyError> {
-        self.atomically(target, |mut file| async move {
+    async fn write_bytes(&self, target: &Path, body: &[u8], create_parent: bool) -> Result<(), CanopyError> {
+        self.atomically(target, create_parent, |mut file| async move {
             file.write_all(body).await.map_err(io_error)?;
             file.flush().await.map_err(io_error)?;
             Ok(file)
@@ -117,7 +122,7 @@ impl StorageBackend for LocalBackend {
         body: Vec<u8>,
         _content_type: &'a str,
     ) -> BoxFuture<'a, Result<(), CanopyError>> {
-        Box::pin(async move { self.write_bytes(&self.object_path(key)?, &body).await })
+        Box::pin(async move { self.write_bytes(&self.object_path(key)?, &body, true).await })
     }
 
     fn get<'a>(
@@ -177,7 +182,7 @@ impl StorageBackend for LocalBackend {
             }
             let folder = self.upload_folder(upload_id)?;
             fs::metadata(&folder).await.map_err(|_| not_found("No such upload"))?;
-            self.write_bytes(&folder.join(part.to_string()), &body).await?;
+            self.write_bytes(&folder.join(part.to_string()), &body, false).await?;
             Ok(sha256_hex(&body))
         })
     }
@@ -192,7 +197,7 @@ impl StorageBackend for LocalBackend {
             let folder = self.upload_folder(upload_id)?;
             let mut ordered: Vec<_> = parts.iter().map(|part| part.part).collect();
             ordered.sort_unstable();
-            self.atomically(&self.object_path(key)?, |mut target| {
+            self.atomically(&self.object_path(key)?, true, |mut target| {
                 let folder = &folder;
                 async move {
                     for part in ordered {
@@ -294,18 +299,10 @@ async fn remove_entry(path: &Path) -> Result<(), CanopyError> {
 }
 
 async fn sweep_folder(folder: &Path, stale: impl Fn(SystemTime) -> bool) -> Result<u64, CanopyError> {
-    let paths = async {
-        let mut entries = fs::read_dir(folder).await?;
-        let mut paths = Vec::new();
-        while let Some(entry) = entries.next_entry().await? {
-            paths.push(entry.path());
-        }
-        Ok::<_, io::Error>(paths)
-    }
-    .await
-    .unwrap_or_default();
+    let mut entries = fs::read_dir(folder).await.map_err(io_error)?;
     let mut removed = 0;
-    for path in paths {
+    while let Some(entry) = entries.next_entry().await.map_err(io_error)? {
+        let path = entry.path();
         if let Ok(info) = fs::metadata(&path).await
             && info.modified().is_ok_and(&stale)
         {

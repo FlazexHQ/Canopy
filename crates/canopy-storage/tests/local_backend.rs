@@ -252,3 +252,12 @@ async fn sweeps_stale_entries_and_preserves_recent_ones() -> TestResult {
     assert_eq!(backend.sweep(cutoff).await?, 0);
     Ok(())
 }
+
+#[tokio::test]
+async fn sweep_reports_an_unavailable_upload_directory() -> TestResult {
+    let folder = TestFolder::new()?;
+    let backend = folder.backend()?;
+    fs::remove_dir(folder.0.join("uploads"))?;
+    assert_error(backend.sweep(0).await, ErrorCode::Internal, "The local storage operation failed");
+    Ok(())
+}

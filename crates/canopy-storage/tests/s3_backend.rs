@@ -40,6 +40,21 @@ fn options(endpoint: Option<String>) -> S3Options {
     }
 }
 
+#[test]
+fn virtual_host_addressing_requires_a_dns_bucket_name() {
+    let mut settings = options(None);
+    settings.bucket = "backup_Bucket".into();
+    assert!(matches!(S3Backend::new(settings), Err(error) if error.code() == ErrorCode::InvalidQuery));
+}
+
+#[test]
+fn object_url_refuses_a_prefix_that_would_change_the_key() {
+    let mut settings = options(None);
+    settings.prefix = "archive/../".into();
+    let backend = S3Backend::new(settings).unwrap();
+    assert!(matches!(backend.object_url("file", &[]), Err(error) if error.code() == ErrorCode::InvalidQuery));
+}
+
 fn sign(
     method: &str,
     url: &str,
