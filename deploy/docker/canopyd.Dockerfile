@@ -7,8 +7,13 @@ COPY packages/native/Cargo.toml packages/native/build.rs ./packages/native/
 COPY packages/native/src ./packages/native/src
 COPY packages/wasm/Cargo.toml ./packages/wasm/
 COPY packages/wasm/src ./packages/wasm/src
+# Overrides of the release profile for quicker test builds. Empty, the default, keeps the profile of Cargo.toml.
+ARG RELEASE_LTO=
+ARG RELEASE_CODEGEN_UNITS=
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     target="$(rustc -vV | sed -n 's/^host: //p')" \
+    && if [ -n "$RELEASE_LTO" ]; then export CARGO_PROFILE_RELEASE_LTO="$RELEASE_LTO"; fi \
+    && if [ -n "$RELEASE_CODEGEN_UNITS" ]; then export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$RELEASE_CODEGEN_UNITS"; fi \
     && RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked -p canopyd --target "$target" \
     && install -m 755 "target/$target/release/canopyd" /src/canopyd \
     && headers="$(readelf -l -d /src/canopyd)" \
