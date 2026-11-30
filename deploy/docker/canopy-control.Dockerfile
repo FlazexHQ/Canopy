@@ -30,7 +30,8 @@ FROM oven/bun:1.4.4-distroless@sha256:153a951ae40106e125898103e6e990ee0f38e6aee7
 WORKDIR /app
 COPY --from=production /src/node_modules ./node_modules
 COPY --from=production /src/packages ./packages
-COPY --from=production /Canopy.js /Canopy.js
+COPY --from=production /Canopy.js/package.json /Canopy.js/package.json
+COPY --from=production /Canopy.js/dist /Canopy.js/dist
 ENV NODE_ENV=production \
     PORT=8080 \
     METRICS_PORT=9464 \
