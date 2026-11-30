@@ -557,9 +557,8 @@ function idFirst(doc: Document): Document {
     if (key === "_id" && doc["_id"] !== undefined) return doc
     break
   }
-  const out: Document = { _id: doc["_id"] ?? new BSON.ObjectId() }
-  for (const key of Object.keys(doc)) if (key !== "_id") out[key] = doc[key]
-  return out
+  const { _id: id, ...fields } = doc
+  return { _id: id ?? new BSON.ObjectId(), ...fields }
 }
 
 function empty(): Outcome {
