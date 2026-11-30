@@ -12,7 +12,7 @@ function conjuncts(filter: Record<string, unknown>): Record<string, unknown>[] {
         if (!isDocument(part)) return [filter]
         out.push(...conjuncts(part))
       }
-    } else out.push({ [key]: value })
+    } else out.push(Object.fromEntries([[key, value]]))
   }
   return out
 }
