@@ -11,7 +11,7 @@ use canopy_mongo::mongodb::bson::{DateTime, Document, doc};
 use crate::auth::{self, Conversation, Failure};
 use crate::frame::{Compressor, Message, WireError, encode_reply};
 use crate::handshake;
-use crate::reads::Reads;
+use crate::reads::{CursorStore, Reads};
 use crate::writes;
 
 /// The authentication and command state of one MongoDB connection.
@@ -63,12 +63,17 @@ impl Session {
     /// comments as metadata and applies the Data API snapshot and time limits even when the
     /// driver supplies read preferences or read concern. A positive maxTimeMS can shorten that limit.
     ///
-    /// Each find page returns at most the configured page size. Cursors belong to the connection
-    /// that created them and preserve the original snapshot across refills. Unexposed collections
-    /// return Unauthorized without revealing whether the collection exists.
+    /// Each find page returns at most the configured page size and preserves its original snapshot
+    /// across refills. Unexposed collections return Unauthorized.
     #[must_use]
-    pub fn with_read_path(mut self, path: Arc<ReadPath>) -> Self {
-        self.reads = Some(Reads::new(path));
+    pub fn with_read_path(self, path: Arc<ReadPath>) -> Self {
+        self.with_shared_read_path(Arc::new(CursorStore::new(path, 1)))
+    }
+
+    /// Enables reads with a cursor store shared by connections on the same read path.
+    #[must_use]
+    pub fn with_shared_read_path(mut self, cursors: Arc<CursorStore>) -> Self {
+        self.reads = Some(Reads::new(cursors, self.connection_id));
         self
     }
 
@@ -174,9 +179,6 @@ impl Session {
             _ => error(13, "Unauthorized", format!("Command {command} requires authentication")),
         };
         let response = if command == "getMore" && self.principal.is_some() && self.principal().is_none() {
-            if let Some(reads) = &mut self.reads {
-                reads.clear();
-            }
             if self.principal.as_ref().is_some_and(|principal| self.expired(principal)) {
                 reauthentication_required()
             } else {
@@ -200,9 +202,6 @@ impl Session {
     async fn authenticate(&mut self, command: &str, body: &Document) -> Document {
         let previous = self.conversation.take();
         self.principal = None;
-        if let Some(reads) = &mut self.reads {
-            reads.clear();
-        }
         if self.limits.as_ref().is_some_and(|limits| limits.authentication_blocked(&self.address) > 0) {
             return error(18, "AuthenticationFailed", "Authentication failed.");
         }

@@ -13,8 +13,8 @@ use canopy_data::{FindRequest, ReadPath};
 use canopy_mongo::mongodb::bson::{Binary, Bson, DateTime, Document, doc, spec::BinarySubtype};
 use canopy_mongo::{policies_from_stored, to_bson};
 use canopy_policy::PolicyEngine;
-use canopy_wire::Session;
 use canopy_wire::frame::{encode_op_msg, parse_message};
+use canopy_wire::{CursorStore, Session};
 
 const LIMIT: usize = 48_000_000;
 
@@ -32,9 +32,13 @@ async fn command(session: &mut Session, command: Document) -> Document {
 }
 
 async fn authenticated(path: &Arc<ReadPath>, subject: &str) -> Session {
-    let mut session = Session::new(common::authenticator(), None, Ipv4Addr::LOCALHOST.into(), 1)
-        .with_read_path(Arc::clone(path));
     let expires = DateTime::now().timestamp_millis() / 1000 + 600;
+    authenticated_with(subject, expires, Arc::new(CursorStore::new(Arc::clone(path), 1))).await
+}
+
+async fn authenticated_with(subject: &str, expires: i64, cursors: Arc<CursorStore>) -> Session {
+    let mut session = Session::new(common::authenticator(), None, Ipv4Addr::LOCALHOST.into(), 1)
+        .with_shared_read_path(cursors);
     let jwt =
         if subject == "oidc-user" { common::token(expires) } else { common::token_for(subject, expires) };
     let reply = command(&mut session, doc! {
@@ -115,28 +119,43 @@ async fn find_matches_data_api_for_multiple_principals() {
 }
 
 #[tokio::test]
-async fn cursors_are_connection_bound_and_invalidated_on_policy_change() {
+async fn cursors_follow_the_principal_and_logical_session_across_connections() {
     let Some(path) = fixture("cursors").await else { return };
     let db = path.database().name();
-    let mut owner = authenticated(&path, "oidc-user").await;
-    let mut other = authenticated(&path, "other").await;
-    let find = doc! { "find": "notes", "$db": db, "batchSize": 0 };
+    let cursors = Arc::new(CursorStore::new(Arc::clone(&path), 3));
+    let expires = DateTime::now().timestamp_millis() / 1000 + 600;
+    let mut owner = authenticated_with("oidc-user", expires, Arc::clone(&cursors)).await;
+    let mut peer = authenticated_with("oidc-user", expires, Arc::clone(&cursors)).await;
+    let mut other = authenticated_with("other", expires, cursors).await;
+    let lsid = doc! { "id": Binary { subtype: BinarySubtype::Uuid, bytes: vec![1; 16] } };
+    let different = doc! { "id": Binary { subtype: BinarySubtype::Uuid, bytes: vec![2; 16] } };
+    let find = doc! { "find": "notes", "$db": db, "batchSize": 0, "lsid": &lsid };
     let reply = command(&mut owner, find.clone()).await;
     let (id, first) = batch(&reply, "firstBatch");
     assert!(id > 0 && first.is_empty());
-    let more = doc! { "getMore": id, "collection": "notes", "$db": db };
-    let kill = doc! { "killCursors": "notes", "cursors": [id], "$db": db };
+    let more = doc! { "getMore": id, "collection": "notes", "$db": db, "lsid": &lsid, "batchSize": 1 };
+    let kill = doc! { "killCursors": "notes", "cursors": [id], "$db": db, "lsid": &lsid };
     denied(&command(&mut other, more.clone()).await, 43, "CursorNotFound");
     denied(&command(&mut other, kill.clone()).await, 43, "CursorNotFound");
-    let reply = command(&mut owner, kill.clone()).await;
+    let mut wrong_session = more.clone();
+    wrong_session.insert("lsid", different);
+    denied(&command(&mut peer, wrong_session).await, 43, "CursorNotFound");
+    let mut no_session = kill.clone();
+    no_session.remove("lsid");
+    denied(&command(&mut peer, no_session).await, 43, "CursorNotFound");
+    drop(owner);
+    let reply = command(&mut peer, more.clone()).await;
+    let (next, documents) = batch(&reply, "nextBatch");
+    assert_eq!(next, id);
+    assert_eq!(documents[0].as_document().unwrap().get_i32("_id").unwrap(), 1);
+    let reply = command(&mut peer, kill.clone()).await;
     assert_eq!(reply.get_array("cursorsKilled").unwrap(), &[Bson::Int64(id)]);
-    denied(&command(&mut owner, more).await, 43, "CursorNotFound");
-    denied(&command(&mut owner, kill).await, 43, "CursorNotFound");
-    let reply = command(&mut owner, find).await;
+    denied(&command(&mut peer, more).await, 43, "CursorNotFound");
+    let reply = command(&mut peer, find).await;
     let (id, _) = batch(&reply, "firstBatch");
     path.policies().replace(PolicyEngine::new(policies_from_stored(&[], None).unwrap()));
     denied(
-        &command(&mut owner, doc! { "getMore": id, "collection": "notes", "$db": db }).await,
+        &command(&mut peer, doc! { "getMore": id, "collection": "notes", "$db": db, "lsid": lsid }).await,
         43,
         "CursorNotFound",
     );

@@ -1,10 +1,10 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use canopy_data::{CountMode, FindRequest, ReadPath, from_driver_error, validate_collection_name};
 use canopy_engine::{Ct, Principal};
-use canopy_mongo::mongodb::bson::{Bson, Document, doc};
+use canopy_mongo::mongodb::bson::{Bson, Document, doc, spec::BinarySubtype};
 use canopy_mongo::to_bson;
 use canopy_policy::{Operation, PolicyEngine};
 use canopy_protocol::{CanopyError, ErrorCode, Value};
@@ -21,7 +21,50 @@ const DEFAULT_BATCH: usize = 101;
 
 pub(crate) type Result<T> = std::result::Result<T, Document>;
 
+#[derive(PartialEq)]
+struct Owner {
+    principal: Principal,
+    lsid: Option<([u8; 16], Option<[u8; 32]>)>,
+}
+
+impl Owner {
+    fn new(principal: &Principal, body: &Document) -> Result<Self> {
+        let lsid = match body.get("lsid") {
+            None => None,
+            Some(Bson::Document(lsid)) if lsid.keys().all(|key| key == "id" || key == "uid") => {
+                let id = match lsid.get("id") {
+                    Some(Bson::Binary(id)) if id.subtype == BinarySubtype::Uuid => {
+                        id.bytes.as_slice().try_into().map_err(|_| bad("lsid must contain a UUID"))?
+                    }
+                    _ => return Err(bad("lsid must contain a UUID")),
+                };
+                let uid = lsid
+                    .get("uid")
+                    .map(|_| {
+                        lsid.get_binary_generic("uid")
+                            .ok()
+                            .and_then(|bytes| bytes.as_slice().try_into().ok())
+                            .ok_or_else(|| bad("Invalid lsid user digest"))
+                    })
+                    .transpose()?;
+                Some((id, uid))
+            }
+            _ => return Err(bad("lsid must contain a UUID")),
+        };
+        if let Some(claims) = &principal.claims
+            && !["iss", "sub"]
+                .iter()
+                .all(|name| matches!(claims.get(name), Some(Value::String(value)) if !value.is_empty()))
+        {
+            return Err(unauthorized());
+        }
+        Ok(Self { principal: principal.clone(), lsid })
+    }
+}
+
 struct Cursor {
+    owner: Owner,
+    origin: i64,
     collection: String,
     documents: VecDeque<(Document, usize)>,
     bytes: usize,
@@ -58,16 +101,72 @@ impl FindCursor {
     }
 }
 
+struct WatchCursor {
+    owner: Owner,
+    origin: i64,
+    watch: Watch,
+}
+
+#[derive(Default)]
+struct Cursors {
+    reads: HashMap<i64, Cursor>,
+    watches: HashMap<i64, WatchCursor>,
+}
+
+/// Cursor state shared by connections serving the same read path.
+pub struct CursorStore {
+    path: Arc<ReadPath>,
+    cursors: Mutex<Cursors>,
+    max_connections: usize,
+}
+
+impl CursorStore {
+    /// Budgets cursor memory and count for the listener's connection limit.
+    #[must_use]
+    pub fn new(path: Arc<ReadPath>, max_connections: usize) -> Self {
+        Self { path, cursors: Mutex::default(), max_connections }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Cursors> {
+        self.cursors.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl Cursors {
+    fn check_capacity(&self, origin: i64, max_connections: usize) -> Result<()> {
+        let owned = self.reads.values().filter(|cursor| cursor.origin == origin).count()
+            + self.watches.values().filter(|cursor| cursor.origin == origin).count();
+        if owned >= MAX_CURSORS
+            || self.reads.len() + self.watches.len() >= MAX_CURSORS.saturating_mul(max_connections)
+        {
+            return Err(cursor_capacity());
+        }
+        Ok(())
+    }
+
+    fn new_id(&self) -> Result<i64> {
+        let rng = SystemRandom::new();
+        loop {
+            let mut bytes = [0; 8];
+            rng.fill(&mut bytes).map_err(|_| internal())?;
+            let id = i64::from_le_bytes(bytes) & i64::MAX;
+            if id != 0 && !self.reads.contains_key(&id) && !self.watches.contains_key(&id) {
+                return Ok(id);
+            }
+        }
+    }
+}
+
 pub(crate) struct Reads {
     pub(crate) path: Arc<ReadPath>,
-    cursors: HashMap<i64, Cursor>,
-    watches: HashMap<i64, Watch>,
+    store: Arc<CursorStore>,
+    connection_id: i64,
     realtime: Option<(canopy_realtime::EngineSender, String)>,
 }
 
 impl Reads {
-    pub(crate) fn new(path: Arc<ReadPath>) -> Self {
-        Self { path, cursors: HashMap::new(), watches: HashMap::new(), realtime: None }
+    pub(crate) fn new(store: Arc<CursorStore>, connection_id: i64) -> Self {
+        Self { path: Arc::clone(&store.path), store, connection_id, realtime: None }
     }
 
     pub(crate) fn enable_watch(&mut self, engine: canopy_realtime::EngineSender, address: String) {
@@ -78,15 +177,12 @@ impl Reads {
         body.get_str("$db").ok() == Some(self.path.database().name())
     }
 
-    pub(crate) fn clear(&mut self) {
-        self.cursors.clear();
-        self.watches.clear();
-    }
-
-    pub(crate) fn expire(&mut self) {
-        self.watches.retain(|_, cursor| cursor.touched.elapsed() < IDLE);
+    pub(crate) fn expire(&self) {
         let policy = self.path.policies().current();
-        self.cursors
+        let mut cursors = self.store.lock();
+        cursors.watches.retain(|_, cursor| cursor.watch.touched.elapsed() < IDLE);
+        cursors
+            .reads
             .retain(|_, cursor| cursor.touched.elapsed() < IDLE && Arc::ptr_eq(&policy, &cursor.policy));
     }
 
@@ -124,25 +220,39 @@ impl Reads {
                 self.realtime.as_ref().ok_or_else(|| command_not_found("$changeStream"))?;
             cursor_batch_size(body)?;
             boolean(body, "allowDiskUse")?;
-            self.check_capacity()?;
-            let id = self.cursor_id()?;
+            let owner = Owner::new(principal, body)?;
+            self.store.lock().check_capacity(self.connection_id, self.store.max_connections)?;
             let cursor = Watch::open(&self.path, engine, address, principal, body).await?;
+            let mut cursors = self.store.lock();
+            cursors.check_capacity(self.connection_id, self.store.max_connections)?;
+            let id = cursors.new_id()?;
             let reply = cursor.reply(self.path.database().name(), id, "firstBatch", Vec::new());
-            self.watches.insert(id, cursor);
+            cursors.watches.insert(id, WatchCursor { owner, origin: self.connection_id, watch: cursor });
             return Ok(reply);
         }
         if command == "getMore" {
             let id = cursor_number(body.get("getMore"))?;
-            if let Some(cursor) = self.watches.get(&id) {
-                if cursor.collection != string(body, "collection")? {
-                    return Err(cursor_not_found());
+            let watch = {
+                let mut cursors = self.store.lock();
+                if let Some(cursor) = cursors.watches.get(&id) {
+                    if cursor.watch.collection != string(body, "collection")?
+                        || cursor.owner != Owner::new(principal, body)?
+                    {
+                        return Err(cursor_not_found());
+                    }
+                    let count = batch_size(body)?;
+                    let wait = number(body, "maxTimeMS")?.unwrap_or(1000);
+                    Some((cursors.watches.remove(&id).ok_or_else(cursor_not_found)?, count, wait))
+                } else {
+                    None
                 }
-                let count = batch_size(body)?;
-                let wait = number(body, "maxTimeMS")?.unwrap_or(1000);
-                let mut cursor = self.watches.remove(&id).ok_or_else(cursor_not_found)?;
-                let documents = cursor.next(&self.path, count, wait).await?;
-                let reply = cursor.reply(self.path.database().name(), id, "nextBatch", documents);
-                self.watches.insert(id, cursor);
+            };
+            if let Some((mut cursor, count, wait)) = watch {
+                let documents = cursor.watch.next(&self.path, count, wait).await?;
+                let reply = cursor.watch.reply(self.path.database().name(), id, "nextBatch", documents);
+                let mut cursors = self.store.lock();
+                cursors.check_capacity(cursor.origin, self.store.max_connections)?;
+                cursors.watches.insert(id, cursor);
                 return Ok(reply);
             }
         }
@@ -153,7 +263,7 @@ impl Reads {
             max_time.min(self.path.limits().max_time_ms)
         };
         if command == "killCursors" {
-            return self.kill(body);
+            return self.kill(principal, body);
         }
         let path = Arc::clone(&self.path);
         let read = async {
@@ -297,6 +407,8 @@ impl Reads {
         ensure_policy(path, &policy)?;
 
         let mut cursor = Cursor {
+            owner: Owner::new(principal, body)?,
+            origin: self.connection_id,
             collection: collection.to_owned(),
             documents: VecDeque::new(),
             bytes: 0,
@@ -306,43 +418,34 @@ impl Reads {
         };
         cursor.buffer(documents)?;
         let documents = cursor.batch(batch_size);
-        let id = if single_batch || cursor.exhausted() {
-            0
-        } else {
-            self.check_capacity()?;
-            let id = self.cursor_id()?;
-            self.store(id, cursor)?;
-            id
-        };
+        let id = if single_batch || cursor.exhausted() { 0 } else { self.save(None, cursor)? };
         Ok(self.reply(collection, "firstBatch", id, documents))
     }
 
-    fn store(&mut self, id: i64, cursor: Cursor) -> Result<()> {
-        let used: usize = self.cursors.values().map(Cursor::retained_bytes).sum();
-        if used.saturating_add(cursor.retained_bytes()) > BUFFER_BYTES {
-            return Err(cursor_capacity());
-        }
-        self.cursors.insert(id, cursor);
-        Ok(())
-    }
-
-    fn check_capacity(&self) -> Result<()> {
-        if self.cursors.len() + self.watches.len() >= MAX_CURSORS {
-            return Err(cursor_capacity());
-        }
-        Ok(())
-    }
-
-    fn cursor_id(&self) -> Result<i64> {
-        let rng = SystemRandom::new();
-        loop {
-            let mut bytes = [0; 8];
-            rng.fill(&mut bytes).map_err(|_| internal())?;
-            let id = i64::from_le_bytes(bytes) & i64::MAX;
-            if id != 0 && !self.cursors.contains_key(&id) && !self.watches.contains_key(&id) {
-                return Ok(id);
+    fn save(&self, id: Option<i64>, cursor: Cursor) -> Result<i64> {
+        let mut cursors = self.store.lock();
+        cursors.check_capacity(cursor.origin, self.store.max_connections)?;
+        let mut used = 0usize;
+        let mut owned = 0usize;
+        for saved in cursors.reads.values() {
+            let bytes = saved.retained_bytes();
+            used = used.saturating_add(bytes);
+            if saved.origin == cursor.origin {
+                owned = owned.saturating_add(bytes);
             }
         }
+        let bytes = cursor.retained_bytes();
+        if owned.saturating_add(bytes) > BUFFER_BYTES
+            || used.saturating_add(bytes) > BUFFER_BYTES.saturating_mul(self.store.max_connections)
+        {
+            return Err(cursor_capacity());
+        }
+        let id = match id {
+            Some(id) => id,
+            None => cursors.new_id()?,
+        };
+        cursors.reads.insert(id, cursor);
+        Ok(id)
     }
 
     async fn get_more(&mut self, principal: &Principal, body: &Document) -> Result<Document> {
@@ -350,10 +453,18 @@ impl Reads {
         let id = cursor_number(body.get("getMore"))?;
         let batch_size =
             number(body, "batchSize")?.and_then(|size| usize::try_from(size).ok()).unwrap_or(usize::MAX);
-        if !self.cursors.get(&id).is_some_and(|cursor| cursor.collection == collection) {
-            return Err(cursor_not_found());
-        }
-        let mut cursor = self.cursors.remove(&id).ok_or_else(cursor_not_found)?;
+        let owner = Owner::new(principal, body)?;
+        let mut cursor = {
+            let mut cursors = self.store.lock();
+            if !cursors
+                .reads
+                .get(&id)
+                .is_some_and(|cursor| cursor.collection == collection && cursor.owner == owner)
+            {
+                return Err(cursor_not_found());
+            }
+            cursors.reads.remove(&id).ok_or_else(cursor_not_found)?
+        };
         ensure_policy(&self.path, &cursor.policy)?;
         if batch_size > 0
             && cursor.documents.is_empty()
@@ -366,29 +477,34 @@ impl Reads {
         ensure_policy(&self.path, &cursor.policy)?;
         cursor.touched = Instant::now();
         let documents = cursor.batch(batch_size);
-        let id = if cursor.exhausted() {
-            0
-        } else {
-            self.store(id, cursor)?;
-            id
-        };
+        let id = if cursor.exhausted() { 0 } else { self.save(Some(id), cursor)? };
         Ok(self.reply(collection, "nextBatch", id, documents))
     }
 
-    fn kill(&mut self, body: &Document) -> Result<Document> {
+    fn kill(&self, principal: &Principal, body: &Document) -> Result<Document> {
         let collection = string(body, "killCursors")?;
         let ids = body.get_array("cursors").map_err(|_| bad("cursors must be an array"))?;
         if ids.len() > MAX_CURSORS {
             return Err(bad("Too many cursor IDs"));
         }
         let ids = ids.iter().map(|id| cursor_number(Some(id))).collect::<Result<Vec<_>>>()?;
+        let owner = Owner::new(principal, body)?;
         let (mut killed, mut missing) = (Vec::new(), Vec::new());
+        let mut cursors = self.store.lock();
         for id in ids {
-            if self.cursors.get(&id).is_some_and(|cursor| cursor.collection == collection) {
-                self.cursors.remove(&id);
+            if cursors
+                .reads
+                .get(&id)
+                .is_some_and(|cursor| cursor.collection == collection && cursor.owner == owner)
+            {
+                cursors.reads.remove(&id);
                 killed.push(id);
-            } else if self.watches.get(&id).is_some_and(|cursor| cursor.collection == collection) {
-                self.watches.remove(&id);
+            } else if cursors
+                .watches
+                .get(&id)
+                .is_some_and(|cursor| cursor.watch.collection == collection && cursor.owner == owner)
+            {
+                cursors.watches.remove(&id);
                 killed.push(id);
             } else {
                 missing.push(id);
@@ -574,7 +690,7 @@ fn command_not_found(name: &str) -> Document {
 }
 
 fn cursor_capacity() -> Document {
-    error(8000, "TooManyCursors", "The connection has reached its cursor capacity")
+    error(8000, "TooManyCursors", "The listener has reached its cursor capacity")
 }
 
 fn cursor_not_found() -> Document {

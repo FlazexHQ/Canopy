@@ -11,7 +11,7 @@ use canopy_mongo::mongodb::bson::doc;
 use canopy_policy::Roles;
 use canopy_realtime::EngineSender;
 use canopy_wire::frame::{Header, WireError, encode_compressed, encode_reply, parse_request};
-use canopy_wire::session::Session;
+use canopy_wire::{CursorStore, Session};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
@@ -52,7 +52,7 @@ impl Drop for Connection {
 struct Handler {
     auth: Authenticator,
     limits: Option<Arc<RateLimits>>,
-    reads: Arc<ReadPath>,
+    cursors: Arc<CursorStore>,
     writes: Arc<WritePath>,
     realtime: EngineSender,
     metrics: Arc<Metrics>,
@@ -100,7 +100,7 @@ impl Listener {
             handler: Arc::new(Handler {
                 auth,
                 limits,
-                reads,
+                cursors: Arc::new(CursorStore::new(reads, settings.max_connections)),
                 writes,
                 realtime,
                 metrics: Arc::default(),
@@ -186,7 +186,7 @@ impl Handler {
         let session = Session::new(self.auth.clone(), self.limits.clone(), peer, id)
             .with_max_message_bytes(self.max_bytes)
             .with_oidc_allowed(self.oidc_allowed)
-            .with_read_path(Arc::clone(&self.reads))
+            .with_shared_read_path(Arc::clone(&self.cursors))
             .with_write_path(Arc::clone(&self.writes))
             .with_realtime(self.realtime.clone());
         if let Some(tls) = &self.tls {

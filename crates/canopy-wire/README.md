@@ -37,6 +37,14 @@ header. The Zstandard decoding window is also bounded by that limit.
 The wire endpoint uses `snap` for raw Snappy, `flate2` with its Rust backend for zlib, and `ruzstd`
 for Zstandard. These codecs implement the MongoDB formats without native compression libraries.
 
+## Reads
+
+`getMore` and `killCursors` accept a cursor from another connection on the same listener
+when the authenticated principal and logical session match. A cursor opened without a logical
+session must be accessed without one. Roles and verified claims must still match the cursor's
+original authorization context. The listener shares its cursor budget across connections.
+Embedded listeners can share a `CursorStore` with `Session::with_shared_read_path`.
+
 ## Writes
 
 Configure both `Session::with_read_path` and `Session::with_write_path` for the same application database and policy source. The read path resolves the authenticated principal's policy context. The write path applies its grants, document policies, field rules and limits. Each write statement runs in a majority acknowledged transaction. For ordered batches the first write error stops execution. Unordered batches continue, and earlier successful statements in either batch stay committed.

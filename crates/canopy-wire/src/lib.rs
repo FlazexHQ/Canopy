@@ -10,4 +10,5 @@ mod reads;
 mod watch;
 mod writes;
 
+pub use reads::CursorStore;
 pub use session::Session;
