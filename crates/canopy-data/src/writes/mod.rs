@@ -258,6 +258,18 @@ impl WritePath {
         selection: Option<&WriteSelection>,
         mutation_id: Option<&str>,
     ) -> Result<Outcome, CanopyError> {
+        self.execute_transactional_until(caller, request, selection, mutation_id, None).await
+    }
+
+    /// Runs an acknowledged wire write with an optional absolute operation deadline.
+    pub async fn execute_transactional_until(
+        &self,
+        caller: &Caller,
+        request: &WriteRequest,
+        selection: Option<&WriteSelection>,
+        mutation_id: Option<&str>,
+        deadline: Option<Instant>,
+    ) -> Result<Outcome, CanopyError> {
         validate_mutation_id(mutation_id)?;
         let engine = self.policies.current();
         let context = &caller.context;
@@ -286,12 +298,13 @@ impl WritePath {
         // Point writes resolve duplicate mutation IDs after aborting the transaction.
         if !matches!(plan.step, Step::UpdateById { .. } | Step::DeleteById { .. })
             && let Some(id) = mutation_id
-            && let Some((mut outcomes, _)) = self.replay(id, caller, &key).await?
+            && let Some((mut outcomes, _)) =
+                before_deadline(deadline, self.replay(id, caller, &key)).await??
         {
             return outcomes.pop().ok_or_else(internal);
         }
         let (mut outcomes, ct, replayed) =
-            self.transact(caller, &key, &[plan], mutation_id, false, false).await?;
+            self.transact_deferred(caller, &key, &[plan], mutation_id, false, false, &[], deadline).await?;
         let outcome = outcomes.pop().ok_or_else(internal)?;
         if !replayed {
             self.report(caller, request, &outcome, ct, mutation_id);
@@ -452,7 +465,16 @@ impl WritePath {
         };
         let deferred = if read && requests.len() > 1 { self.deferrable(requests).await } else { Vec::new() };
         let (outcomes, ct, replayed) = self
-            .transact_deferred(caller, &key, &plans, options.mutation_id.as_deref(), read, true, &deferred)
+            .transact_deferred(
+                caller,
+                &key,
+                &plans,
+                options.mutation_id.as_deref(),
+                read,
+                true,
+                &deferred,
+                None,
+            )
             .await?;
         if !replayed {
             for (request, outcome) in requests.iter().zip(&outcomes) {
@@ -913,7 +935,7 @@ impl WritePath {
         read: bool,
         batch: bool,
     ) -> Result<(Vec<Outcome>, Ct, bool), CanopyError> {
-        self.transact_deferred(caller, key, plans, mutation_id, read, batch, &[]).await
+        self.transact_deferred(caller, key, plans, mutation_id, read, batch, &[], None).await
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -926,22 +948,27 @@ impl WritePath {
         read: bool,
         batch: bool,
         deferred: &[bool],
+        operation_deadline: Option<Instant>,
     ) -> Result<(Vec<Outcome>, Ct, bool), CanopyError> {
         let service = caller.context.roles.contains(Role::SERVICE);
-        self.ensure_indexes(service).await?;
-        let combined = match (plans, mutation_id) {
-            ([plan], Some(id)) => match plan.with_idempotency(read) {
-                Some(write) if self.client_bulk_write().await => Some((plan, id, write)),
+        before_deadline(operation_deadline, self.ensure_indexes(service)).await??;
+        let combined = before_deadline(operation_deadline, async {
+            match (plans, mutation_id) {
+                ([plan], Some(id)) => match plan.with_idempotency(read) {
+                    Some(write) if self.client_bulk_write().await => Some((plan, id, write)),
+                    _ => None,
+                },
                 _ => None,
-            },
-            _ => None,
-        };
+            }
+        })
+        .await?;
         let deadline = Instant::now() + Duration::from_millis(self.limits.transaction_timeout_ms);
-        let mut session =
-            self.client.start_session().await.map_err(|error| from_driver_error(&error, service))?;
+        let mut session = before_deadline(operation_deadline, async { self.client.start_session().await })
+            .await?
+            .map_err(|error| from_driver_error(&error, service))?;
         let mut failed_at: Option<usize> = None;
         let result = loop {
-            if Instant::now() > deadline {
+            if Instant::now() >= operation_deadline.map_or(deadline, |operation| operation.min(deadline)) {
                 break Err(Stop::Failed(custom(CanopyError::new(
                     ErrorCode::Timeout,
                     "The write could not commit in time",
@@ -957,18 +984,37 @@ impl WritePath {
             if let Err(error) = started {
                 break Err(Stop::Failed(error));
             }
-            let attempt = if let Some((plan, id, write)) = &combined {
-                failed_at = Some(0);
-                self.run_with_idempotency(&mut session, caller, key, plan, id, write, read).await.map(
-                    |outcome| {
-                        failed_at = None;
-                        vec![outcome]
-                    },
-                )
-            } else {
-                self.attempt(&mut session, caller, key, plans, mutation_id, read, deferred, &mut failed_at)
+            let attempt = before_deadline(operation_deadline, async {
+                if let Some((plan, id, write)) = &combined {
+                    failed_at = Some(0);
+                    self.run_with_idempotency(&mut session, caller, key, plan, id, write, read).await.map(
+                        |outcome| {
+                            failed_at = None;
+                            vec![outcome]
+                        },
+                    )
+                } else {
+                    self.attempt(
+                        &mut session,
+                        caller,
+                        key,
+                        plans,
+                        mutation_id,
+                        read,
+                        deferred,
+                        &mut failed_at,
+                    )
                     .await
-            };
+                }
+            })
+            .await
+            .unwrap_or_else(|error| Err(Stop::Failed(custom(error))));
+            let attempt = attempt.and_then(|outcomes| {
+                if operation_deadline.is_some_and(|end| Instant::now() >= end) {
+                    return Err(Stop::Failed(custom(write_timeout())));
+                }
+                Ok(outcomes)
+            });
             match attempt {
                 Ok(outcomes) => match commit(&mut session, deadline).await {
                     Ok(()) => break Ok(outcomes),
@@ -1241,6 +1287,21 @@ impl WritePath {
             ct,
             mutation_id: mutation_id.map(str::to_owned),
         });
+    }
+}
+
+fn write_timeout() -> CanopyError {
+    CanopyError::new(ErrorCode::Timeout, "The write exceeded maxTimeMS")
+}
+
+async fn before_deadline<T>(
+    deadline: Option<Instant>,
+    future: impl Future<Output = T>,
+) -> Result<T, CanopyError> {
+    match deadline {
+        Some(end) if Instant::now() >= end => Err(write_timeout()),
+        Some(end) => tokio::time::timeout_at(end.into(), future).await.map_err(|_| write_timeout()),
+        None => Ok(future.await),
     }
 }
 

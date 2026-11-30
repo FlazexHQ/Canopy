@@ -8,6 +8,7 @@ mod write_fixture;
 
 use std::net::Ipv4Addr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use canopy_data::writes::{WriteOp, WriteOptions, WriteRequest};
 use canopy_mongo::mongodb::bson::{Binary, Bson, DateTime, Document, doc, spec::BinarySubtype};
@@ -78,6 +79,44 @@ fn assert_error(body: &Document, code: i32) {
 
 fn first_error(body: &Document) -> &Document {
     body.get_array("writeErrors").unwrap().first().unwrap().as_document().unwrap()
+}
+
+#[tokio::test]
+async fn write_deadline_expires_while_waiting_for_a_document_and_stops_the_batch() {
+    let Some(target) = fixture("deadline").await else { return };
+    let uri = std::env::var("CANOPY_TEST_MONGODB_URI").unwrap();
+    let client = canopy_mongo::mongodb::Client::with_uri_str(uri).await.unwrap();
+    let mut lock = client.start_session().await.unwrap();
+    lock.start_transaction().await.unwrap();
+    client
+        .database(target.db.name())
+        .collection::<Document>("notes")
+        .update_one(doc! { "_id": 1 }, doc! { "$set": { "rank": 100 } })
+        .session(&mut lock)
+        .await
+        .unwrap();
+    let mut session = authenticated(&target, true).await;
+    let hello = command(&mut session, doc! { "hello": 1 }).await;
+    assert_eq!(hello.get_i32("maxWriteBatchSize").unwrap(), 100);
+    let reply = tokio::time::timeout(
+        Duration::from_secs(3),
+        command(
+            &mut session,
+            doc! {
+                "update": "notes", "$db": target.db.name(), "maxTimeMS": 200, "ordered": false,
+                "updates": [
+                    { "q": { "_id": 1 }, "u": { "$set": { "rank": 101 } } },
+                    { "q": { "_id": 2 }, "u": { "$set": { "rank": 102 } } },
+                ],
+            },
+        ),
+    )
+    .await;
+    lock.abort_transaction().await.unwrap();
+    assert_error(&reply.unwrap(), 50);
+    let ranks: Vec<_> = documents(&target).await.iter().map(|doc| doc.get_i32("rank").unwrap()).collect();
+    assert_eq!(ranks, [1, 2]);
+    drop_fixture(&target).await;
 }
 
 async fn check_parity(label: &str, wire: Document, rest: WriteRequest, find_and_modify: bool) {

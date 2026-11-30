@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::fmt::Write as _;
+use std::time::{Duration, Instant};
 
 use canopy_data::writes::{Outcome, WriteOp, WritePath, WriteRequest, WriteSelection};
 use canopy_data::{ReadPath, validate_collection_name};
@@ -8,7 +9,7 @@ use canopy_mongo::mongodb::bson::{Bson, Document, doc, spec::BinarySubtype};
 use canopy_mongo::to_bson;
 use canopy_protocol::{CanopyError, ErrorCode, Value};
 
-use crate::reads::{integer, value};
+use crate::reads::{integer, number, value};
 use crate::session::error;
 
 type Result<T> = std::result::Result<T, Document>;
@@ -34,6 +35,7 @@ async fn dispatch(
     command: &str,
     body: &Document,
 ) -> Result<Document> {
+    let started = Instant::now();
     if body.get_str("$db").ok() != Some(writes.database_name())
         || reads.database().name() != writes.database_name()
     {
@@ -65,18 +67,31 @@ async fn dispatch(
             "maxTimeMS",
         ],
     )?;
-    // The transactional write path owns its deadline and commit retry handling.
-    if body.contains_key("maxTimeMS") && !body.get("maxTimeMS").and_then(integer).is_some_and(|ms| ms >= 0) {
-        return Err(bad("maxTimeMS must be a nonnegative integer"));
-    }
+    let deadline = number(body, "maxTimeMS")?
+        .filter(|ms| *ms > 0)
+        .and_then(|ms| started.checked_add(Duration::from_millis(ms)));
     let collection = body.get_str(command).map_err(|_| bad("The collection name must be a string"))?;
     validate_collection_name(collection).map_err(mapped)?;
-    let caller = reads.caller(principal, Some(&[collection])).await.map_err(mapped)?;
+    let collections = [collection];
+    let resolve = reads.caller(principal, Some(&collections));
+    let caller = match deadline {
+        Some(end) => tokio::time::timeout_at(end.into(), resolve)
+            .await
+            .map_err(|_| error(50, "MaxTimeMSExpired", "The write exceeded maxTimeMS"))?,
+        None => resolve.await,
+    }
+    .map_err(mapped)?;
     if command == "findAndModify" {
         let (request, selection) = find_and_modify(collection, body)?;
         let mutations = mutation_ids(body, 1)?;
         let outcome = writes
-            .execute_transactional(&caller, &request, Some(&selection), mutations.first().map(String::as_str))
+            .execute_transactional_until(
+                &caller,
+                &request,
+                Some(&selection),
+                mutations.first().map(String::as_str),
+                deadline,
+            )
             .await
             .map_err(mapped)?;
         return modified_reply(outcome, request.op());
@@ -107,7 +122,10 @@ async fn dispatch(
     for (index, (request, selection)) in requests.iter().enumerate() {
         let mutation = mutations.get(index).map(String::as_str);
         let index = i32::try_from(index).map_err(|_| bad("Too many write statements"))?;
-        match writes.execute_transactional(&caller, request, selection.as_ref(), mutation).await {
+        match writes
+            .execute_transactional_until(&caller, request, selection.as_ref(), mutation, deadline)
+            .await
+        {
             Ok(outcome) => {
                 n += match command {
                     "insert" => outcome.inserted_ids.len() as u64,
@@ -119,7 +137,10 @@ async fn dispatch(
                     upserts.push(doc! { "index": index, "_id": bson_id(id)? });
                 }
             }
-            Err(failure) if mutation.is_some() && failure.code() == ErrorCode::Conflict => {
+            Err(failure)
+                if (mutation.is_some() && failure.code() == ErrorCode::Conflict)
+                    || (deadline.is_some() && failure.code() == ErrorCode::Timeout) =>
+            {
                 return Err(mapped(failure));
             }
             Err(failure) => {
