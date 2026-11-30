@@ -4,6 +4,8 @@
 {{- $prefix := $name | trunc 55 | trimSuffix "-" }}
 {{- $split := .Values.split }}
 {{- $gateway := deepCopy $split.gatewayConfig }}
+{{- $realtime := default (dict) (get $gateway "realtime") }}
+{{- $_ := set $gateway "realtime" (set $realtime "drainWindowMs" (mul .Values.drainWindowSeconds 1000)) }}
 {{- if $split.wirePort }}
 {{- $wire := default (dict) (get $gateway "wire") }}
 {{- $_ := set $gateway "wire" (set $wire "port" $split.wirePort) }}

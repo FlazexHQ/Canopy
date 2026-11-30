@@ -652,7 +652,9 @@ jobs:
             --build-arg "RELEASE_LTO=$CARGO_PROFILE_RELEASE_LTO" \
             --build-arg "RELEASE_CODEGEN_UNITS=$CARGO_PROFILE_RELEASE_CODEGEN_UNITS" .
       - name: Build the TypeScript auth image of the fallback overlay
-        run: docker build -f deploy/docker/canopy-control.Dockerfile --build-context canopyjs=../Canopy.js -t canopy-control:ci .
+        run: |
+          docker build -f deploy/docker/canopy-control.Dockerfile --build-context canopyjs=../Canopy.js -t canopy-control:ci .
+          docker run --rm --entrypoint bun canopy-control:ci -e "await import('canopy.js/policy')"
       - name: Build the canopy-realtime sidecar image
         run: docker build -f deploy/docker/canopy-realtime.Dockerfile --build-context canopyjs=../Canopy.js -t canopy-realtime:ci .
       - name: Build the legacy API and realtime image and start the stack with the Rust Studio role

@@ -3,6 +3,7 @@ import { createHmac, timingSafeEqual } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import type { AddressInfo } from "node:net"
+import { fileURLToPath } from "node:url"
 import { allow, auth, collection, createPolicySet } from "@canopy/policy"
 import { AuthHookFailedError, CanopyError, isCanopyError } from "@canopy/protocol"
 import { builtin, type Canopy, createCanopy, defineConfig } from "@canopy/server"
@@ -117,11 +118,33 @@ suite("@canopy/client/auth against built in auth", () => {
     await until(() => {
       if (splitUrl) {
         const file = process.env["CANOPY_SPLIT_E2E_CONTROL_LOG"]
+        const project = process.env["COMPOSE_PROJECT_NAME"] ?? "canopy-split"
+        const files = process.env["COMPOSE_FILE"]
+          ? []
+          : [
+              "split.yaml",
+              "split-auth.yaml",
+              ...(rustAuth ? [] : ["split-auth-typescript.yaml"]),
+            ].flatMap((name) => [
+              "-f",
+              fileURLToPath(new URL(`../../../deploy/compose/${name}`, import.meta.url)),
+            ])
         const logs = file
           ? readFileSync(file, "utf8")
-          : execFileSync("docker", ["compose", "logs", "--no-color", "--no-log-prefix", "auth"], {
-              encoding: "utf8",
-            })
+          : execFileSync(
+              "docker",
+              [
+                "compose",
+                "--project-name",
+                project,
+                ...files,
+                "logs",
+                "--no-color",
+                "--no-log-prefix",
+                "auth",
+              ],
+              { encoding: "utf8" },
+            )
         for (const line of logs.split(/\r?\n/)) {
           if (!line.startsWith("{") || !line.endsWith("}")) continue
           const mail = JSON.parse(line) as { to?: string; body?: string }
