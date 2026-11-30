@@ -361,6 +361,24 @@ fn write_failure(failure: CanopyError, retryable: bool) -> Document {
     reply
 }
 
+fn mapped(failure: CanopyError) -> Document {
+    let (code, name) = match failure.code() {
+        ErrorCode::Unauthorized | ErrorCode::Forbidden | ErrorCode::NotFound | ErrorCode::PolicyViolation => {
+            return unauthorized();
+        }
+        ErrorCode::InvalidQuery | ErrorCode::BulkLimit => (2, "BadValue"),
+        ErrorCode::Conflict => {
+            return error(20, "IllegalOperation", "The mutation ID was used for a different write");
+        }
+        ErrorCode::DuplicateKey => (11000, "DuplicateKey"),
+        ErrorCode::ValidationFailed => (121, "DocumentValidationFailure"),
+        ErrorCode::Timeout => (50, "MaxTimeMSExpired"),
+        ErrorCode::Unavailable => (6, "HostUnreachable"),
+        _ => return error(1, "InternalError", "The write could not be completed"),
+    };
+    error(code, name, failure.message())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -379,22 +397,4 @@ mod tests {
             !write_failure(CanopyError::invalid_query("Invalid write"), true).contains_key("errorLabels")
         );
     }
-}
-
-fn mapped(failure: CanopyError) -> Document {
-    let (code, name) = match failure.code() {
-        ErrorCode::Unauthorized | ErrorCode::Forbidden | ErrorCode::NotFound | ErrorCode::PolicyViolation => {
-            return unauthorized();
-        }
-        ErrorCode::InvalidQuery | ErrorCode::BulkLimit => (2, "BadValue"),
-        ErrorCode::Conflict => {
-            return error(20, "IllegalOperation", "The mutation ID was used for a different write");
-        }
-        ErrorCode::DuplicateKey => (11000, "DuplicateKey"),
-        ErrorCode::ValidationFailed => (121, "DocumentValidationFailure"),
-        ErrorCode::Timeout => (50, "MaxTimeMSExpired"),
-        ErrorCode::Unavailable => (6, "HostUnreachable"),
-        _ => return error(1, "InternalError", "The write could not be completed"),
-    };
-    error(code, name, failure.message())
 }

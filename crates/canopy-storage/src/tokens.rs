@@ -101,17 +101,6 @@ impl UrlSigner {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn signer_creation_fails_when_randomness_is_unavailable() {
-        let result = UrlSigner::with_random(None, |_| Err(ring::error::Unspecified));
-        assert!(matches!(result, Err(error) if error.code() == ErrorCode::Internal));
-    }
-}
-
 /// Decodes base64url as Node's `Buffer.from(text, "base64url")` does: either alphabet, padding optional,
 /// other characters skipped.
 fn base64url_decode(text: &str) -> Option<Vec<u8>> {
@@ -125,4 +114,15 @@ fn base64url_decode(text: &str) -> Option<Vec<u8>> {
         })
         .collect();
     canopy_protocol::ejson::forgiving_base64_decode(&cleaned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signer_creation_fails_when_randomness_is_unavailable() {
+        let result = UrlSigner::with_random(None, |_| Err(ring::error::Unspecified));
+        assert!(matches!(result, Err(error) if error.code() == ErrorCode::Internal));
+    }
 }
