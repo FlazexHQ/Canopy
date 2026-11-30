@@ -311,8 +311,10 @@ jobs:
       - name: GraphQL in Rust against the TypeScript routes on Node v26 and Bun
         run: |
           mkdir -p bench-results
-          CANOPYD_BIN="$GITHUB_WORKSPACE/target/release/canopyd" CANOPY_BENCH_OUT="$GITHUB_WORKSPACE/bench-results/d3-node26-mongo${{ matrix.mongo }}.json" node --conditions=@canopy/source bench/workloads/d3/graphql.ts
-          CANOPYD_BIN="$GITHUB_WORKSPACE/target/release/canopyd" CANOPY_BENCH_OUT="$GITHUB_WORKSPACE/bench-results/d3-bun-mongo${{ matrix.mongo }}.json" bun --conditions=@canopy/source bench/workloads/d3/graphql.ts
+          status=0
+          CANOPYD_BIN="$GITHUB_WORKSPACE/target/release/canopyd" CANOPY_BENCH_OUT="$GITHUB_WORKSPACE/bench-results/d3-node26-mongo${{ matrix.mongo }}.json" node --conditions=@canopy/source bench/workloads/d3/graphql.ts || status=1
+          CANOPYD_BIN="$GITHUB_WORKSPACE/target/release/canopyd" CANOPY_BENCH_OUT="$GITHUB_WORKSPACE/bench-results/d3-bun-mongo${{ matrix.mongo }}.json" bun --conditions=@canopy/source bench/workloads/d3/graphql.ts || status=1
+          exit "$status"
       - name: Record machine and MongoDB metadata
         if: always()
         run: |

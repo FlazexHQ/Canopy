@@ -237,9 +237,7 @@ async function main() {
     socketTimeoutMS: 15_000,
   })
   const admin = mongo.db("admin")
-  const mongoPid = Number(
-    process.env["CANOPY_BENCH_MONGODB_PID"] ?? (await admin.command({ serverStatus: 1 }))["pid"],
-  )
+  const mongoPid = Number(process.env["CANOPY_BENCH_MONGODB_PID"])
   if (!(Number.isSafeInteger(mongoPid) && mongoPid > 0 && Number.isFinite(cpuMillis(mongoPid)))) {
     throw new Error("Set CANOPY_BENCH_MONGODB_PID to the local mongod process ID")
   }

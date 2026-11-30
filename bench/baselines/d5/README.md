@@ -14,8 +14,9 @@ and [`ci-linux-bun-mongo9.json`](ci-linux-bun-mongo9.json), from the `d5` job of
 
 - **Workload:** [`bench/workloads/d5/wire.ts`](../../workloads/d5/wire.ts) (`bun --filter @canopy/bench d5`).
 - **Machine:** Ubuntu 22.04 on GitHub Actions (AMD EPYC 7763, 4 vCPUs), MongoDB 8.0.34 and 9.0.8 in Docker on the runner.
+- **MongoDB CPU:** Set `CANOPY_BENCH_MONGODB_PID` to the MongoDB process ID as seen by the host running the benchmark. For MongoDB in Docker, use the host PID from `docker inspect`.
 - **Data:** collection `items` indexed by `{ group: 1, _id: 1 }`, preseeded with 20 read documents and per worker update targets, owner read, insert, and update policies on `items` evaluated by MongoDB under Document Level Security.
-- **Requests:** five scenarios on `items` (`findById`, `find20`, `count`, `insertOne`, `updateOne`) with publishable key and MONGODB-OIDC or Ed25519 JWT bearer tokens, closed loop at 8 concurrent requests (`CANOPY_BENCH_CONCURRENCY`), 2 alternating rounds (`CANOPY_BENCH_ROUNDS`) of 12 seconds per round (24 seconds total per scenario, `CANOPY_BENCH_SECONDS`), per scenario and target. Before measuring, both targets verify parity: find, count, insert, and update outcomes match.
+- **Requests:** five scenarios on `items` (`findById`, `find20`, `count`, `insertOne`, `updateOne`) with publishable key and MONGODB-OIDC or Ed25519 JWT bearer tokens, closed loop at 8 concurrent requests (`CANOPY_BENCH_CONCURRENCY`), 2 alternating rounds (`CANOPY_BENCH_ROUNDS`) of 6 seconds per round (12 seconds total per scenario, `CANOPY_BENCH_SECONDS`), per scenario and target. Before measuring, both targets verify parity: find, count, insert, and update outcomes match.
 - **Targets:**
   1. **Wire:** the gateway wire listener on its dedicated TCP port, accessed by the official Node.js MongoDB driver using MONGODB-OIDC authentication.
   2. **REST:** the Rust Data API over HTTP on the same gateway instance, accessed via HTTP fetch with keep alive and Bearer JWT authentication.
@@ -177,8 +178,7 @@ The reason stems from the operational path required by the wire specification:
 
 The wire listener demonstrates lean resource consumption under high connection counts. Holding 200 authenticated,
 idle connections open consumes only 19.50 to 22.74 KiB of resident memory per connection. The entire gateway process
-peaks at under 19 MiB RSS (18.55 to 18.79 MiB) while maintaining all 200 connections with active TLS and authentication
-session context.
+peaks at under 19 MiB RSS (18.55 to 18.79 MiB) while maintaining 200 authenticated sessions over plaintext connections.
 
 ### 4. Gate status summary
 

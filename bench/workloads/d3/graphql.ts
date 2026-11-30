@@ -240,6 +240,8 @@ async function main(): Promise<void> {
     log("both targets answer the same")
 
     const report = []
+    const minimumRatio = 1.5
+    const failures: string[] = []
     for (const scenario of SCENARIOS) {
       for (const target of targets) await closedLoop(target, scenario, tokens, 1, counter)
       const windows = new Map<string, Window[]>()
@@ -257,6 +259,10 @@ async function main(): Promise<void> {
         const seconds = list.reduce((sum, window) => sum + window.seconds, 0)
         const cpu = list.reduce((sum, window) => sum + window.cpuMillis, 0) / 1000
         const latencies = list.flatMap((window) => window.latencies).sort((a, b) => a - b)
+        if (errors > 0 || requests === 0 || !(cpu > 0))
+          failures.push(
+            `${scenario.name} on ${name}: ${errors} errors, ${requests} requests, ${cpu} CPU seconds`,
+          )
         perCpu[name] = requests / cpu
         results[name] = {
           requests,
@@ -270,6 +276,10 @@ async function main(): Promise<void> {
         }
       }
       const ratio = (perCpu["rust"] ?? 0) / (perCpu["typescript"] ?? 1)
+      if (!Number.isFinite(ratio) || ratio < minimumRatio)
+        failures.push(
+          `${scenario.name}: ${ratio.toFixed(2)} below ${minimumRatio} requests per CPU second ratio`,
+        )
       report.push({ scenario: scenario.name, ...results, rustOverTypescriptPerCpu: ratio })
       log(
         `${scenario.name.padEnd(32)} rust ÷ typescript per CPU second ${ratio.toFixed(2)}  ${JSON.stringify(results)}`,
@@ -289,7 +299,10 @@ async function main(): Promise<void> {
           concurrency: CONCURRENCY,
           rounds: ROUNDS,
         },
-        gate: { requires: null, measure: "GraphQL requests per CPU second of the server process" },
+        gate: {
+          requires: minimumRatio,
+          measure: "GraphQL requests per CPU second of the server process",
+        },
         scenarios: report,
       },
       null,
@@ -297,6 +310,7 @@ async function main(): Promise<void> {
     )}\n`
     if (OUT === undefined) process.stdout.write(text)
     else await writeFile(OUT, text)
+    if (failures.length > 0) throw new Error(failures.join("\n"))
   } finally {
     for (const child of children) child.kill()
     await mongo.db(database).dropDatabase()

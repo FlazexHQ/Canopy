@@ -14,7 +14,7 @@ and [`ci-linux-bun-mongo9.json`](ci-linux-bun-mongo9.json), from the `d4` job of
 - **Workload:** [`bench/workloads/d4/storage.ts`](../../workloads/d4/storage.ts) (`bun --filter @canopy/bench d4`).
 - **Machine:** Ubuntu 22.04 on GitHub Actions (AMD EPYC 7763, 4 vCPUs), MongoDB 8.0.34 and 9.0.8 in Docker on the runner.
 - **Storage configuration:** bucket `files` configured with `maxFileSize: 16 MiB`, allowed MIME type `application/octet-stream`, `local` backend rooted in a temporary folder per run, owner and anonymous policies on `storage.objects` evaluated by MongoDB.
-- **Requests:** the three storage scenarios on `/storage/v1/object/files` with a publishable key: upload 1 MiB (`POST`), download 1 MiB (`GET`), and download range 64 KiB (`GET` with `range: bytes=0-65535`), over HTTP with keep alive, closed loop at 8 concurrent requests (`CANOPY_BENCH_CONCURRENCY`), 2 alternating rounds (`CANOPY_BENCH_ROUNDS`) of 14 seconds per round (28 seconds total per scenario, `CANOPY_BENCH_SECONDS`), per scenario and target. Before measuring, both targets verify parity: upload response metadata (timestamps normalized), headers, status codes, and downloaded payloads match byte for byte.
+- **Requests:** the three storage scenarios on `/storage/v1/object/files` with a publishable key: upload 1 MiB (`POST`), download 1 MiB (`GET`), and download range 64 KiB (`GET` with `range: bytes=0-65535`), over HTTP with keep alive, closed loop at 8 concurrent requests (`CANOPY_BENCH_CONCURRENCY`), 2 alternating rounds (`CANOPY_BENCH_ROUNDS`) of up to 14 seconds per round (28 seconds of scheduled measurement time per scenario and target, `CANOPY_BENCH_SECONDS`). Download rounds run to the deadline. An upload round can stop earlier at 2048 uploads shared across workers. Before measuring, both targets verify parity: upload response metadata (timestamps normalized), headers, status codes, and downloaded payloads match byte for byte.
 - **Memory workload:** 8 concurrent 16 MiB uploads (`CANOPY_BENCH_MEMORY_UPLOADS`) executed simultaneously, sampling process resident memory (`VmRSS` and `VmHWM` on Linux `/proc/{pid}/status`) every 10 ms to record baseline RSS, peak RSS during transfers, and peak increase per upload.
 - **Targets:** the TypeScript storage handler in a process of its own (Node 26 or Bun, the runtime of the run), and the gateway binary with `CANOPY_DATA_PLANE_ROUTES=storage`, which answers storage routes in Rust.
 - **Measure:** storage requests per server CPU second, transfer throughput in MiB per second, and peak resident memory of the server process alone; the load generator and MongoDB are left out.
@@ -95,10 +95,10 @@ bug existed in the harness or a throughput bottleneck was present in the gateway
 The release benchmark reports settle this question conclusively. The anomaly was an artifact of unoptimized debug builds.
 In release mode on matching AMD EPYC 7763 runners, Rust is faster on the wall clock across all four test environments:
 
-- On Node 26 with MongoDB 8: Rust delivers 137.22 MiB/s against TypeScript's 91.27 MiB/s (1.50 times higher transfer speed, 2237 vs 1476 requests per second).
-- On Bun with MongoDB 8: Rust delivers 210.59 MiB/s against TypeScript's 142.73 MiB/s (1.48 times higher transfer speed, 2368 vs 1858 requests per second).
-- On Node 26 with MongoDB 9: Rust delivers 140.63 MiB/s against TypeScript's 88.64 MiB/s (1.59 times higher transfer speed, 2217 vs 1463 requests per second).
-- On Bun with MongoDB 9: Rust delivers 227.44 MiB/s against TypeScript's 141.86 MiB/s (1.60 times higher transfer speed, 2391 vs 1834 requests per second).
+- On Node 26 with MongoDB 8: Rust delivers 137.22 MiB/s against TypeScript's 91.27 MiB/s (1.50 times higher transfer speed, 2195 vs 1460 requests per second).
+- On Bun with MongoDB 8: Rust delivers 210.59 MiB/s against TypeScript's 142.73 MiB/s (1.48 times higher transfer speed, 3369 vs 2284 requests per second).
+- On Node 26 with MongoDB 9: Rust delivers 140.63 MiB/s against TypeScript's 88.64 MiB/s (1.59 times higher transfer speed, 2250 vs 1418 requests per second).
+- On Bun with MongoDB 9: Rust delivers 227.44 MiB/s against TypeScript's 141.86 MiB/s (1.60 times higher transfer speed, 3639 vs 2270 requests per second).
 
 Rust is not slower on the wall clock in release mode. It delivers 1.48 to 1.60 times higher transfer throughput in
 every configuration.
@@ -108,7 +108,7 @@ every configuration.
 Evaluating the 1.5 times ratio standard used across stages D1 to D3:
 
 - **Download 1 MiB:** passes the 1.5 times bar on all four configurations (2.67 on Node 26 with MongoDB 8, 1.54 on Bun with MongoDB 8, 2.60 on Node 26 with MongoDB 9, and 1.54 on Bun with MongoDB 9). Server CPU per request in Rust is 1.40 to 1.53 ms compared to 2.16 to 4.01 ms in TypeScript.
-- **Download range 64 KiB:** passes the 1.5 times bar on Node 26 (1.52 on MongoDB 8 and 1.52 on MongoDB 9). On Bun, it reaches 1.27 on MongoDB 8 and 1.30 on MongoDB 9 because Bun's sliced Buffer streaming over loopback is unusually lean in CPU usage, even though Rust serves significantly more total requests per wall clock second (2368 vs 1858 req/s on MongoDB 8, 2391 vs 1834 req/s on MongoDB 9).
+- **Download range 64 KiB:** passes the 1.5 times bar on Node 26 (1.52 on MongoDB 8 and 1.52 on MongoDB 9). On Bun, it reaches 1.27 on MongoDB 8 and 1.30 on MongoDB 9 because Bun's sliced Buffer streaming over loopback is unusually lean in CPU usage, even though Rust serves significantly more total requests per wall clock second (3369 vs 2284 req/s on MongoDB 8, 3639 vs 2270 req/s on MongoDB 9).
 - **Upload 1 MiB:** does not reach the 1.5 times bar (0.51 to 0.82 across the configurations). In upload scenarios, requests are constrained by payload streaming and transaction commits in MongoDB. Bun's native body reader consumes very little CPU (down to 5.50 ms per request), while Rust takes 10.34 to 10.82 ms of server CPU per request. On the wall clock, Rust reaches 182.38 to 229.16 MiB/s, comparable to TypeScript's 157.78 to 270.65 MiB/s.
 
 ### 3. Memory consumption per upload
