@@ -21,9 +21,10 @@ old key with `DELETE /admin/v1/api-keys/:id`.
 ## Wire compression
 
 The endpoint negotiates `snappy`, `zlib` and `zstd` on `hello` or `isMaster`. The response lists
-the supported compressors in the client's order. With no offer on the initial handshake, the connection
-uses uncompressed messages. A compressed request receives a reply using the same compressor. Handshake
-and authentication commands always use uncompressed frames.
+the supported compressors in the client's order. A hello with no offer retains the connection's
+list. An offer with no supported compressors clears the list and the response omits the field.
+A compressed request receives a reply using the same compressor. Handshake and authentication commands
+always use uncompressed frames.
 
 The endpoint closes the connection on a malformed compressed frame, an unnegotiated compressor, a
 compressed handshake or authentication command, or a decompressed size mismatch. The configured
@@ -37,7 +38,7 @@ for Zstandard. These codecs implement the MongoDB formats without native compres
 
 Configure both `Session::with_read_path` and `Session::with_write_path` for the same application database and policy source. The read path resolves the authenticated principal's policy context. The write path applies its grants, document policies, field rules and limits. Each write statement runs in a majority acknowledged transaction. For ordered batches the first write error stops execution. Unordered batches continue, and earlier successful statements in either batch stay committed.
 
-Retryable writes use the client session UUID, transaction number and statement ID to replay committed outcomes for the original caller within the mutation history TTL. A retry returns the original counts and upserted IDs. For `findAndModify`, it also returns the original projected image when the policy version and caller authorization context still match. Client transactions receive IllegalOperation (20) without retry labels.
+Retryable writes use the client session UUID, transaction number and statement ID to replay committed outcomes for the original caller within the mutation history TTL. A retry returns the original counts and upserted IDs. For `findAndModify`, it also returns the original projected image when the policy version and caller authorization context still match and the read grant does not depend on the clock. A positive `maxTimeMS` limits work before commit and stops the batch once the deadline expires. Commit recovery can continue after the deadline. Client transactions receive IllegalOperation (20) without retry labels.
 
 The endpoint accepts the default write concern, `w: 1`, or `w: "majority"`, and always commits with majority write concern. It refuses `w: 0`, custom journaling and nonzero write concern timeouts. A fire and forget OP_MSG receives no reply and performs no write. The Data API also refuses pipeline updates, and the wire endpoint refuses `arrayFilters` and custom `collation`. Use a regular filter and update document. Unsupported command options receive BadValue (2).
 
@@ -51,4 +52,5 @@ When an update needs a document lookup, the watch reports the document as read a
 like MongoDB's `fullDocument: "updateLookup"`. Several updates to the same document can carry
 the same image. Canopy applies the caller's read policy and field rules to that image. If the
 image no longer matches the policy for a document visible to the watch, Canopy emits a delete.
+The update description compares consecutive visible images and reports changes to top level fields.
 If Canopy loses continuity, the cursor ends with ChangeStreamHistoryLost (286).

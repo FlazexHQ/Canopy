@@ -80,7 +80,7 @@ impl Session {
     /// Enables writes over the same application database as the read path.
     ///
     /// The read path must also be configured to resolve caller context. Each write statement
-    /// has its own majority acknowledged transaction. Drivers must set `retryWrites=false`.
+    /// has its own majority acknowledged transaction. Retryable writes use the driver's statement IDs.
     #[must_use]
     pub fn with_write_path(mut self, path: Arc<WritePath>) -> Self {
         self.writes = Some(path);
