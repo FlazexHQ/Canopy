@@ -54,8 +54,10 @@ describe("parseFilter", () => {
       $diacriticSensitive: false,
     }
     expect(parseFilter({ $text: valid }).matcherSafe).toBe(false)
+    const inheritedSearch: unknown = Object.create({ $search: "x" })
     for (const operand of [
       {},
+      inheritedSearch,
       { ...valid, $search: 1 },
       { ...valid, $language: null },
       { ...valid, $caseSensitive: "true" },

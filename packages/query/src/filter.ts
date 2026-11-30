@@ -177,7 +177,8 @@ function validateTopOperator(
       fail("$text is only allowed at the top level of a query")
     if (!isDocument(value)) fail("$text must be a document")
     validateLiteral(value, state, depth + 1, true)
-    if (typeof value["$search"] !== "string") fail("$text requires a string $search")
+    if (!Object.hasOwn(value, "$search") || typeof value["$search"] !== "string")
+      fail("$text requires a string $search")
     for (const [option, operand] of Object.entries(value)) {
       switch (option) {
         case "$search":
