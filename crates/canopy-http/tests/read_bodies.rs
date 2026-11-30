@@ -92,6 +92,10 @@ async fn bodies_are_refused_as_the_typescript_handler_refuses_them() {
         (
             post("/rest/v1/todos/_count", Some("application/json"), json("{}"))
                 .with_header("content-length", "65"),
+            too_large.clone(),
+        ),
+        (
+            post("/rest/v1/todos/_count", Some("application/json"), json(&format!("{{}}{}", " ".repeat(63)))),
             too_large,
         ),
         (

@@ -218,7 +218,7 @@ export function createStorageHandler(options: StorageHandlerOptions): StorageHan
               await caller(exchange),
               bucket,
               path,
-              rangeOf(request.headers.get("range")),
+              method === "GET" ? rangeOf(request.headers.get("range")) : undefined,
             ),
             "private, max-age=0",
             download,
@@ -277,7 +277,7 @@ export function createStorageHandler(options: StorageHandlerOptions): StorageHan
         if (method !== "GET" && method !== "HEAD") break
         anonymous(exchange)
         const { bucket, path } = split(rest)
-        const range = rangeOf(request.headers.get("range"))
+        const range = method === "GET" ? rangeOf(request.headers.get("range")) : undefined
         if (area === "public")
           return fileResponse(
             request,

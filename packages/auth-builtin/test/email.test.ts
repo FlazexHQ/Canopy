@@ -279,6 +279,9 @@ describe("smtp", () => {
     expect(mime).toContain("Content-Type: text/plain; charset=UTF-8")
     const body = mime.split("\r\n\r\n")[1] ?? ""
     expect(Buffer.from(body.replaceAll("\r\n", ""), "base64").toString("utf8")).toBe("plain body")
+    expect(() => buildMime({ ...message, from: "Name <".repeat(20_000) })).toThrow(
+      "Invalid email address",
+    )
     expect(() => buildMime({ ...message, subject: "x\r\nBcc: victim@example.com" })).toThrow()
   })
 })

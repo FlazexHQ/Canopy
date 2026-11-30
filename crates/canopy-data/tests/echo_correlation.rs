@@ -49,6 +49,7 @@ fn caller(roles: &[&str]) -> Caller {
     Caller {
         context: RequestContext { roles: set, claims: Some(claims), ctx: None, now: 0 },
         subject: "u".to_owned(),
+        key_id: None,
     }
 }
 

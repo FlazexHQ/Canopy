@@ -241,6 +241,31 @@ it("backs off, replaces old data after a reconnect and recovers from a sequence 
   }
 })
 
+it.each([
+  { requested: 5_000, expected: 5_000 },
+  { requested: 120_000, expected: 30_000 },
+])("reconnects within the permitted delay for $requested ms", ({ requested, expected }) => {
+  vi.useFakeTimers()
+  const follower = new RealtimeFollower(Socket, base, credentials)
+  try {
+    const fail = vi.fn()
+    follower.subscribe("items", {}, vi.fn(), fail)
+    const first = Socket.latest()
+    first.open()
+    first.frame(welcome)
+    first.frame({ t: "reconnect", seq: 1, retryAfterMs: requested, reason: "shutdown" })
+
+    expect(fail).not.toHaveBeenCalled()
+    expect(first.readyState).toBe(3)
+    vi.advanceTimersByTime(expected - 1)
+    expect(Socket.instances).toHaveLength(1)
+    vi.advanceTimersByTime(1)
+    expect(Socket.instances).toHaveLength(2)
+  } finally {
+    follower.close()
+  }
+})
+
 it("surfaces the authentication error and stops reconnecting", async () => {
   vi.useFakeTimers()
   const live = new LiveQueries({ url: base, WebSocket: Socket })

@@ -168,6 +168,16 @@ suite("storage over HTTP on the local backend", () => {
     const head = await call("HEAD", "object/docs/reports/q3.pdf", "alice")
     expect(head.status).toBe(200)
     expect(head.headers.get("content-length")).toBe("14")
+    for (const range of ["bytes=2-5", "bytes=20-30"]) {
+      const rangedHead = await call("HEAD", "object/docs/reports/q3.pdf", "alice", {
+        headers: { range },
+      })
+      expect(rangedHead.status).toBe(200)
+      expect(rangedHead.headers.get("content-length")).toBe("14")
+      expect(rangedHead.headers.get("accept-ranges")).toBe("bytes")
+      expect(rangedHead.headers.get("content-range")).toBeNull()
+      expect(await rangedHead.text()).toBe("")
+    }
   })
 
   it("serves byte ranges and refuses ranges past the end", async () => {

@@ -26,14 +26,14 @@ export function parseSort(input: unknown, limits: QueryLimits = DEFAULT_LIMITS):
   const keys = Object.keys(input)
   if (keys.length > limits.maxSortKeys)
     fail(`A sort may not have more than ${limits.maxSortKeys} keys`)
-  const sort: Record<string, 1 | -1> = {}
+  const sort = new Map<string, 1 | -1>()
   for (const path of keys) {
     validatePath(path, { maxLength: limits.maxPathLength })
     const direction = input[path]
     if (direction !== 1 && direction !== -1) fail(`The sort direction for ${path} must be 1 or -1`)
-    sort[path] = direction
+    sort.set(path, direction)
   }
-  return { sort, paths: keys }
+  return { sort: Object.fromEntries(sort), paths: keys }
 }
 
 /** A validated projection. */
@@ -54,7 +54,7 @@ export function parseProjection(
   if (keys.length > limits.maxProjectionPaths) {
     fail(`A projection may not have more than ${limits.maxProjectionPaths} paths`)
   }
-  const projection: Record<string, 0 | 1> = {}
+  const projection = new Map<string, 0 | 1>()
   let mode: "include" | "exclude" | undefined
   let includeId = true
   const paths: string[] = []
@@ -63,7 +63,7 @@ export function parseProjection(
     const raw = input[path]
     const flag = raw === 1 || raw === true ? 1 : raw === 0 || raw === false ? 0 : undefined
     if (flag === undefined) fail(`The projection of ${path} must be 0 or 1`)
-    projection[path] = flag
+    projection.set(path, flag)
     if (path === "_id") {
       includeId = flag === 1
       continue
@@ -79,7 +79,7 @@ export function parseProjection(
       if (a !== b && b.startsWith(`${a}.`)) fail(`Path collision between ${a} and ${b}`)
     }
   }
-  return { projection, mode: mode ?? "exclude", paths, includeId }
+  return { projection: Object.fromEntries(projection), mode: mode ?? "exclude", paths, includeId }
 }
 
 /** Validates a `limit`. */

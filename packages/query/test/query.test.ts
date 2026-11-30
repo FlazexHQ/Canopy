@@ -46,6 +46,28 @@ describe("parseFilter", () => {
     expect(parseFilter({ $text: { $search: "x" } }).matcherSafe).toBe(false)
   })
 
+  it("validates the search and option types of a text filter", () => {
+    const valid = {
+      $search: "x",
+      $language: "none",
+      $caseSensitive: true,
+      $diacriticSensitive: false,
+    }
+    expect(parseFilter({ $text: valid }).matcherSafe).toBe(false)
+    const inheritedSearch: unknown = Object.create({ $search: "x" })
+    for (const operand of [
+      {},
+      inheritedSearch,
+      { ...valid, $search: 1 },
+      { ...valid, $language: null },
+      { ...valid, $caseSensitive: "true" },
+      { ...valid, $diacriticSensitive: 1 },
+      { ...valid, $unknown: true },
+    ]) {
+      rejects(() => parseFilter({ $text: operand }))
+    }
+  })
+
   it("accepts variables only where policies allow them", () => {
     rejects(() => parseFilter({ ownerId: { $auth: "sub" } }))
     const using = parseFilter({ ownerId: { $auth: "sub" } }, { context: "using", variables: true })

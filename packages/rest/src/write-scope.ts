@@ -167,7 +167,7 @@ export class Scope {
   selector(selector: { readonly id: unknown } | { readonly filter: unknown }): Compiled {
     if ("id" in selector) {
       validateId(selector.id)
-      return { kind: "filter", filter: { _id: selector.id } }
+      return { kind: "filter", filter: { _id: { $eq: selector.id } } }
     }
     return { kind: "filter", filter: this.parseCallerFilter(selector.filter, "The filter").filter }
   }

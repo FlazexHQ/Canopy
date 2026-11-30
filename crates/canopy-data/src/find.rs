@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use canopy_engine::Principal;
+use canopy_engine::{Ct, Principal};
 use canopy_matcher::compile_projection;
 use canopy_mongo::mongodb::{Client, Database};
 use canopy_policy::{
@@ -109,6 +109,11 @@ impl ReadPath {
         self
     }
 
+    /// The app database the read path reads.
+    pub fn database(&self) -> &Database {
+        &self.db
+    }
+
     /// The read limits in force.
     pub fn limits(&self) -> &ReadLimits {
         &self.limits
@@ -178,13 +183,47 @@ impl ReadPath {
         if !names.is_empty() {
             context.ctx = Some(self.contexts.resolve(engine.set().contexts(), &names, &context).await);
         }
-        Ok(Caller { context, subject: principal.subject.clone() })
+        Ok(Caller { context, subject: principal.subject.clone(), key_id: principal.key_id.clone() })
     }
 
     /// Reads one page. Pages continue from `after`, a cursor that is only valid for the same collection,
     /// filter and sort. Fails with an invalid query error for malformed queries, references to unreadable
     /// fields and cursors of another query, and with `CANOPY_NOT_FOUND` for unknown collections.
     pub async fn find(&self, caller: &Caller, request: FindRequest) -> Result<FindPage, CanopyError> {
+        self.find_page(caller, request, None, None).await
+    }
+
+    /// Reads one page with a byte budget for buffered BSON and per document overhead.
+    /// A page that reaches the byte budget can be continued with its next cursor.
+    /// An omitted limit uses the maximum permitted find limit.
+    pub async fn find_bounded(
+        &self,
+        caller: &Caller,
+        request: FindRequest,
+        max_bytes: usize,
+    ) -> Result<FindPage, CanopyError> {
+        self.find_bounded_at(caller, request, max_bytes, None).await
+    }
+
+    /// Reads a bounded page using the supplied snapshot time, or opens a new snapshot when it is absent.
+    pub async fn find_bounded_at(
+        &self,
+        caller: &Caller,
+        mut request: FindRequest,
+        max_bytes: usize,
+        at: Option<Ct>,
+    ) -> Result<FindPage, CanopyError> {
+        request.limit = request.limit.or(Some(self.limits.max_limit));
+        self.find_page(caller, request, Some(max_bytes), at).await
+    }
+
+    async fn find_page(
+        &self,
+        caller: &Caller,
+        request: FindRequest,
+        max_bytes: Option<usize>,
+        at: Option<Ct>,
+    ) -> Result<FindPage, CanopyError> {
         let engine = self.policies.current();
         let ctx = &caller.context;
         let name = request.collection.as_str();
@@ -240,14 +279,15 @@ impl ReadPath {
             filter: &filter,
             sort: &sort,
             limit: limit.saturating_add(1),
+            max_bytes,
             skip,
             projection: pushdown.as_ref(),
             max_time: Duration::from_millis(self.limits.max_time_ms),
             count_filter: count_filter.as_ref(),
         };
-        let result = read_page(&self.client, &self.db, read, service).await?;
+        let result = read_page(&self.client, &self.db, read, service, at).await?;
         let page_len = usize::try_from(limit).unwrap_or(usize::MAX);
-        let more = result.documents.len() > page_len;
+        let more = result.more || result.documents.len() > page_len;
         let mut raws = result.documents;
         raws.truncate(page_len);
         let next = match raws.last() {
@@ -316,12 +356,13 @@ impl ReadPath {
             filter: &filter,
             sort: &sort,
             limit: 1,
+            max_bytes: None,
             skip: 0,
             projection: pushdown.as_ref(),
             max_time: Duration::from_millis(self.limits.max_time_ms),
             count_filter: None,
         };
-        let result = read_page(&self.client, &self.db, read, ctx.roles.contains(Role::SERVICE)).await?;
+        let result = read_page(&self.client, &self.db, read, ctx.roles.contains(Role::SERVICE), None).await?;
         let Some(raw) = result.documents.first() else { return Ok(None) };
         let stored = RawDocument::new(raw.as_bytes()).map_err(|_| internal())?.to_document();
         let visible = project_readable(&readable, &stored)?;

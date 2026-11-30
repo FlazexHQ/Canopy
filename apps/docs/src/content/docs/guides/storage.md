@@ -194,6 +194,10 @@ The policies are checked when the upload starts and again when it completes. Unf
 hours and their parts are dropped. With R2 or S3, also add a lifecycle rule that aborts incomplete multipart
 uploads.
 
+Rust resumable uploads bind the owner to the API key identity and, for a token, its issuer and
+subject. Uploads created by earlier Rust versions without this owner information cannot be resumed.
+Clients must start a new upload. The storage sweep removes the old parts after the upload expires.
+
 ## HTTP
 
 | Route                                          | What it does                                                    |

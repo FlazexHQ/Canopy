@@ -70,6 +70,15 @@ pub const SCALARS: [(&str, &str); 6] = [
 pub const SCALAR_NAMES: [&str; 6] = ["ObjectId", "DateTime", "Long", "Decimal", "Binary", "JSON"];
 
 const RESERVED_FILTER: [&str; 4] = ["and", "or", "nor", "raw"];
+const INHERITED_INPUT_FIELDS: [&str; 7] = [
+    "constructor",
+    "hasOwnProperty",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+    "toLocaleString",
+    "toString",
+    "valueOf",
+];
 
 /// How the GraphQL names of a collection's fields map to the document fields they stand for, per input or
 /// output type.
@@ -536,17 +545,25 @@ pub fn build_schema(input: &SchemaInput<'_>) -> GeneratedSchema {
                 .described("Present because the caller can read no collection"),
         );
     }
-    builder.model.add(TypeDef::Object { name: "Query".into(), description: None, fields: query });
+    builder.model.add(TypeDef::Object {
+        name: "Query".into(),
+        description: None,
+        fields: root_fields(query),
+    });
     if !mutation.is_empty() {
         builder.model.mutation = true;
-        builder.model.add(TypeDef::Object { name: "Mutation".into(), description: None, fields: mutation });
+        builder.model.add(TypeDef::Object {
+            name: "Mutation".into(),
+            description: None,
+            fields: root_fields(mutation),
+        });
     }
     if !subscription.is_empty() {
         builder.model.subscription = true;
         builder.model.add(TypeDef::Object {
             name: "Subscription".into(),
             description: None,
-            fields: subscription,
+            fields: root_fields(subscription),
         });
     }
     GeneratedSchema {
@@ -555,6 +572,21 @@ pub fn build_schema(input: &SchemaInput<'_>) -> GeneratedSchema {
         default_limit: input.default_limit,
         max_limit: input.max_limit,
     }
+}
+
+fn root_fields(fields: Vec<FieldDef>) -> Vec<FieldDef> {
+    let mut positions = HashMap::new();
+    let mut unique: Vec<FieldDef> = Vec::new();
+    for field in fields {
+        match positions.get(&field.name) {
+            Some(&index) => unique[index] = field,
+            None => {
+                positions.insert(field.name.clone(), unique.len());
+                unique.push(field);
+            }
+        }
+    }
+    unique
 }
 
 struct WritableInput {
@@ -577,17 +609,28 @@ fn writable_input(builder: &mut Builder<'_>, model: &Model, op: Operation, suffi
     let require = op == Operation::Insert;
     let mut fields: Vec<InputValue> = Vec::new();
     let mut map = FieldMap::default();
+    let reserved: HashSet<_> = shape.fields.iter().map(|(field, _)| field_name(field)).collect();
     for (field, spec) in &shape.fields {
         if op == Operation::Update && field == "_id" {
             continue;
         }
-        let gql = field_name(field);
-        if gql == "_extra" || fields.iter().any(|existing| existing.name == gql) {
-            continue;
-        }
+        let name = field_name(field);
+        let required = strict && spec.required && field != "_id";
+        let restricted_name = name == "_extra"
+            || (name == "_id" && field != "_id")
+            || INHERITED_INPUT_FIELDS.contains(&name.as_str())
+            || fields.iter().any(|existing| existing.name == name);
+        let gql = if restricted_name {
+            if !required {
+                continue;
+            }
+            writable_alias(&name, &reserved, &fields)
+        } else {
+            name
+        };
         map.fields.push((gql.clone(), field.clone()));
         let ty = Builder::input_type(&spec.shape);
-        let ty = if require && strict && spec.required && field != "_id" { ty.non_null() } else { ty };
+        let ty = if require && required { ty.non_null() } else { ty };
         fields.push(InputValue::new(&gql, ty));
     }
     if op == Operation::Insert && !fields.iter().any(|existing| existing.name == "_id") {
@@ -607,6 +650,18 @@ fn writable_input(builder: &mut Builder<'_>, model: &Model, op: Operation, suffi
         Some(type_name)
     };
     WritableInput { type_name, map, shape }
+}
+
+fn writable_alias(name: &str, reserved: &HashSet<String>, fields: &[InputValue]) -> String {
+    let used = |name: &str| fields.iter().any(|field| field.name == name);
+    let mut index = 2;
+    loop {
+        let candidate = format!("{name}_{index}");
+        if !reserved.contains(&candidate) && !used(&candidate) {
+            return candidate;
+        }
+        index += 1;
+    }
 }
 
 fn add_mutations(builder: &mut Builder<'_>, model: &Model, mutation: &mut Vec<FieldDef>) -> CollectionPlan {
@@ -730,4 +785,72 @@ fn add_mutations(builder: &mut Builder<'_>, model: &Model, mutation: &mut Vec<Fi
         ));
     }
     plan
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn required_document_fields_have_safe_distinct_insert_names() {
+        let engine = PolicyEngine::new(canopy_mongo::policies_from_stored(&[], None).unwrap());
+        let ctx = RequestContext {
+            roles: [canopy_policy::Role::SERVICE].into_iter().collect(),
+            claims: None,
+            ctx: None,
+            now: 0,
+        };
+        let name = "widgets".to_owned();
+        let schemas = HashMap::from([(
+            name.clone(),
+            CollectionSchema {
+                name: name.clone(),
+                shape: ObjectShape {
+                    fields: ["constructor", "constructor_2", "toString"]
+                        .map(|name| {
+                            (
+                                name.to_owned(),
+                                Field {
+                                    shape: Shape::Scalar { scalar: ScalarType::String, values: None },
+                                    required: true,
+                                },
+                            )
+                        })
+                        .into_iter()
+                        .collect(),
+                    open: false,
+                },
+                source: SchemaSource::Validator,
+                sampled: None,
+            },
+        )]);
+        let schema = build_schema(&SchemaInput {
+            engine: &engine,
+            ctx: &ctx,
+            collections: std::slice::from_ref(&name),
+            schemas: &schemas,
+            config: &HashMap::new(),
+            subscriptions: false,
+            default_limit: 10,
+            max_limit: 100,
+        });
+        let sdl = schema.sdl();
+        let (_, inputs) = sdl.split_once("input WidgetInsert {").unwrap();
+        let (insert, _) = inputs.split_once('}').unwrap();
+        for field in ["constructor_2", "constructor_3", "toString_2"] {
+            assert!(insert.lines().any(|line| line.trim() == format!("{field}: String!")), "{insert}");
+        }
+        assert!(!insert.contains("_extra"));
+        let plan = &schema.collections[&name];
+        assert_eq!(
+            plan.insert_map
+                .fields
+                .iter()
+                .find(|(gql, _)| gql == "constructor_3")
+                .map(|(_, field)| field.as_str()),
+            Some("constructor")
+        );
+    }
 }

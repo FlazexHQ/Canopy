@@ -57,8 +57,8 @@ export interface RecordModel {
 }
 
 /** Refuses a mutation ID that is not 8 to 128 URL safe characters. */
-export function validateMutationId(mutationId: string | undefined): void {
-  if (mutationId !== undefined && !MUTATION_ID.test(mutationId))
+export function validateMutationId(mutationId: unknown): void {
+  if (mutationId !== undefined && (typeof mutationId !== "string" || !MUTATION_ID.test(mutationId)))
     throw new InvalidQueryError(
       "A mutation ID must be 8 to 128 letters, digits, hyphens or underscores",
     )

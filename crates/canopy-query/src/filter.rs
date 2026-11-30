@@ -216,10 +216,30 @@ impl State {
                 if self.context != FilterContext::Filter || !prefix.is_empty() || depth != 1 {
                     return fail("$text is only allowed at the top level of a query");
                 }
-                if !matches!(value, Value::Document(_)) {
+                let Value::Document(options) = value else {
                     return fail("$text must be a document");
+                };
+                self.literal(value, depth + 1, true)?;
+                if !matches!(options.get("$search"), Some(Value::String(_))) {
+                    return fail("$text requires a string $search");
                 }
-                self.literal(value, depth + 1, true)
+                for (option, operand) in js_fields(options) {
+                    match option {
+                        "$search" => {}
+                        "$language" => {
+                            if !matches!(operand, Value::String(_)) {
+                                return fail("$text $language must be a string");
+                            }
+                        }
+                        "$caseSensitive" | "$diacriticSensitive" => {
+                            if !matches!(operand, Value::Bool(_)) {
+                                return fail(format!("$text {option} must be a boolean"));
+                            }
+                        }
+                        _ => return fail(format!("Unknown $text option {option}")),
+                    }
+                }
+                Ok(())
             }
             "$comment" => {
                 if self.context != FilterContext::Filter {

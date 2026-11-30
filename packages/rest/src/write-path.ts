@@ -976,7 +976,7 @@ export class WritePath {
     const outcome = await combined.run(session, recordModel)
     if (!sameStored(outcome, combined.expected))
       await mutations.updateOne(
-        { _id: id },
+        { _id: { $eq: id } },
         {
           $set:
             key.op === "batch"
@@ -998,7 +998,10 @@ export class WritePath {
     try {
       const record = await this.meta
         .collection<MutationRecord>("mutations")
-        .findOne({ _id: id }, { session, readConcern: { level: "majority" }, ...EXACT_BSON })
+        .findOne(
+          { _id: { $eq: id } },
+          { session, readConcern: { level: "majority" }, ...EXACT_BSON },
+        )
       if (record === null) return undefined
       if (record.sub !== caller.subject)
         throw new ConflictError("The mutation ID was used by another caller")

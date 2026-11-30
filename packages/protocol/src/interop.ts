@@ -34,10 +34,8 @@ export function toBsonLibrary(value: unknown, library: BsonLibrary): unknown {
   if (Array.isArray(value)) return value.map((item) => toBsonLibrary(item, library))
   const prototype: unknown = Object.getPrototypeOf(value)
   if (prototype === Object.prototype || prototype === null) {
-    const record = value as Record<string, unknown>
-    const out: Record<string, unknown> = Object.create(null)
-    for (const key of Object.keys(record)) out[key] = toBsonLibrary(record[key], library)
-    return out
+    const entries = Object.entries(value).map(([key, item]) => [key, toBsonLibrary(item, library)])
+    return Object.assign(Object.create(null), Object.fromEntries(entries))
   }
   if (value instanceof ObjectId) return new library.ObjectId(value.hex)
   if (value instanceof Long) return library.Long.fromBigInt(value.value)

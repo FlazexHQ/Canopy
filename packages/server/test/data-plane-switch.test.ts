@@ -17,6 +17,7 @@ import {
   type RecordedRequest,
   seed,
 } from "../../rest/test/conformance/find/harness.ts"
+import { fetchLoopback } from "./switch-loopback.ts"
 
 const DIR = fileURLToPath(new URL("../../../conformance/http/find", import.meta.url))
 const READS_DIR = fileURLToPath(new URL("../../../conformance/http/reads", import.meta.url))
@@ -131,7 +132,7 @@ suite("CANOPY_DATA_PLANE_ROUTES switches the find route between Rust and TypeScr
         const match = /\{"t":"listening","port":(\d+)\}/.exec(pending)
         if (match?.[1] !== undefined) resolve(Number(match[1]))
       })
-      child.once("exit", (code) => reject(new Error(`canopy-gateway exited with ${code}`)))
+      child.once("exit", (code) => reject(new Error(`canopyd exited with ${code}`)))
     })
     return { base: `http://127.0.0.1:${port}`, child }
   }
@@ -149,7 +150,7 @@ suite("CANOPY_DATA_PLANE_ROUTES switches the find route between Rust and TypeScr
       launcher(upstreamBase, { dataPlane: { routes: ["find"] } }),
       "",
     )
-    unselected = await start(launcher(upstreamBase, {}), undefined)
+    unselected = await start(launcher(upstreamBase, {}), "")
     readsSelected = await start(launcher(upstreamBase, {}), READ_ROUTES)
     withCors = await start(launcher(corsBase, { cors: { origins: [ORIGIN] } }), "find")
   }, 120_000)
@@ -175,7 +176,7 @@ suite("CANOPY_DATA_PLANE_ROUTES switches the find route between Rust and TypeScr
   })
 
   const send = (base: string, request: RecordedRequest): Promise<Response> =>
-    fetch(`${base}${request.target}`, {
+    fetchLoopback(`${base}${request.target}`, {
       method: request.method,
       headers: headersOf(request),
       ...(request.body === undefined ? {} : { body: request.body }),
@@ -256,7 +257,7 @@ suite("CANOPY_DATA_PLANE_ROUTES switches the find route between Rust and TypeScr
   ]
 
   const raw = (base: string, method: string, target: string, body?: string): Promise<Response> =>
-    fetch(`${base}${target}`, {
+    fetchLoopback(`${base}${target}`, {
       method,
       headers: { ...fixture.callers["service"], "content-type": "application/json" },
       ...(body === undefined ? {} : { body }),
@@ -295,7 +296,7 @@ suite("CANOPY_DATA_PLANE_ROUTES switches the find route between Rust and TypeScr
     const writerBase = await listening(writer)
     const rust = await start(launcher(writerBase, {}), "writes")
     const send = (base: string, method: string, path: string, key: string, body: unknown) =>
-      fetch(`${base}/rest/v1/${path}`, {
+      fetchLoopback(`${base}/rest/v1/${path}`, {
         method,
         headers: {
           ...fixture.callers["service"],
@@ -370,7 +371,7 @@ suite("CANOPY_DATA_PLANE_ROUTES switches the find route between Rust and TypeScr
     const answers = async (base: string) => {
       const out = []
       for (const caller of [...sequence, ...failures]) {
-        const response = await fetch(`${base}/rest/v1/todos/_count`, {
+        const response = await fetchLoopback(`${base}/rest/v1/todos/_count`, {
           method: "POST",
           headers: { ...fixture.callers[caller], "content-type": "application/json" },
           body: "{}",
@@ -486,8 +487,8 @@ suite("CANOPY_DATA_PLANE_ROUTES switches the find route between Rust and TypeScr
     ]
     for (const [method, target, extra] of targets) {
       const headers = { ...fixture.callers["service"], ...extra }
-      const direct = await fetch(`${corsBase}${target}`, { method, headers })
-      const rust = await fetch(`${withCors.base}${target}`, { method, headers })
+      const direct = await fetchLoopback(`${corsBase}${target}`, { method, headers })
+      const rust = await fetchLoopback(`${withCors.base}${target}`, { method, headers })
       expect(rust.status, `${method} ${target} ${JSON.stringify(extra)}`).toBe(direct.status)
       expect(rust.headers.get("x-served-by")).toBeNull()
       expect(direct.headers.get("x-served-by")).toBe("typescript")

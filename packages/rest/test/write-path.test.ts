@@ -812,6 +812,14 @@ suite("WritePath against MongoDB", () => {
     })
   })
 
+  it("rejects a nonstring mutation ID before executing a write", async () => {
+    const id = { toString: () => "mutation-coercible" } as unknown as string
+    await expect(
+      run(alice, { op: "insert", collection: "todos", doc: { _id: 1, ownerId: "alice" } }, id),
+    ).rejects.toMatchObject({ code: ErrorCode.InvalidQuery })
+    expect(await docs("todos")).toEqual([])
+  })
+
   describe("idempotency", () => {
     it("replays a repeated mutation ID without applying it twice", async () => {
       await coll("todos").insertOne({ _id: 1, ownerId: "alice", count: 0 })

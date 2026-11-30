@@ -11,14 +11,12 @@ interface IndexedConjunct {
   readonly keys: readonly string[]
 }
 
-function conjunctsOf(filter: Record<string, unknown>): Record<string, unknown>[] {
-  const keys = Object.keys(filter)
-  if (keys.length === 1 && keys[0] === "$and" && Array.isArray(filter["$and"])) {
-    return (filter["$and"] as unknown[]).flatMap((part) =>
-      isDocument(part) ? conjunctsOf(part) : [],
-    )
-  }
-  return keys.map((key) => ({ [key]: filter[key] }))
+function conjunctsOf(filter: Record<string, unknown>): [string, unknown][] {
+  const entries = Object.entries(filter)
+  const and = filter["$and"]
+  if (entries.length === 1 && entries[0]?.[0] === "$and" && Array.isArray(and))
+    return and.flatMap((part) => (isDocument(part) ? conjunctsOf(part) : []))
+  return entries
 }
 
 function scalarKey(value: unknown): string | undefined {
@@ -35,10 +33,8 @@ function scalarKey(value: unknown): string | undefined {
  */
 export function indexableConjunct(filter: Record<string, unknown>): IndexedConjunct | undefined {
   let best: IndexedConjunct | undefined
-  for (const conjunct of conjunctsOf(filter).reverse()) {
-    const [field] = Object.keys(conjunct)
-    if (field === undefined || field.startsWith("$") || field.includes(".")) continue
-    const value = conjunct[field]
+  for (const [field, value] of conjunctsOf(filter).reverse()) {
+    if (field.startsWith("$") || field.includes(".")) continue
     let keys: (string | undefined)[] | undefined
     if (isDocument(value)) {
       const ops = Object.keys(value)

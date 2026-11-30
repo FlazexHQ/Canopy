@@ -240,6 +240,36 @@ describe("filter translation", () => {
     expect(() => toMongoFilter({ raw: [1] }, map)).toThrow(TypeError)
   })
 
+  it("keeps translated field names and raw update keys as own properties for validation", () => {
+    const mapped = { fields: new Map([["legacy", "__proto__"]]) }
+    const filter = toMongoFilter({ legacy: { eq: "value" } }, mapped)
+    const sort = toMongoSort([{ field: "__proto__", direction: "DESC" }])
+    const raw = Object.fromEntries([["__proto__", { status: "done" }]])
+    const update = toMongoUpdate({ set: { legacy: "value" }, raw }, mapped)
+
+    expect(Object.getPrototypeOf(filter)).toBe(Object.prototype)
+    expect(Object.entries(filter)).toEqual([["__proto__", { $eq: "value" }]])
+    expect(Object.entries(sort ?? {})).toEqual([["__proto__", -1]])
+    expect(Object.getPrototypeOf(update)).toBe(Object.prototype)
+    expect(Object.entries(update)).toEqual([
+      ["$set", Object.fromEntries([["__proto__", "value"]])],
+      ["__proto__", { status: "done" }],
+    ])
+  })
+
+  it("preserves invalid raw update operands for the write validator", () => {
+    const raw = Object.fromEntries([["__proto__", false]])
+    const update = toMongoUpdate({ set: { status: "done" }, raw }, map)
+    expect(Object.entries(update)).toEqual([
+      ["$set", { status: "done" }],
+      ["__proto__", false],
+    ])
+  })
+
+  it("only translates operators declared in the GraphQL filter", () => {
+    expect(toMongoFilter({ status: { toString: "active" } }, map)).toEqual({})
+  })
+
   it("translates sorts and updates", () => {
     expect(toMongoSort([{ field: "createdAt", direction: "DESC" }, { field: "title" }])).toEqual({
       createdAt: -1,
