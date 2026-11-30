@@ -6,6 +6,7 @@ use canopy_auth::{Authenticator, RateLimits};
 use canopy_config::{WireSettings, WireTls};
 use canopy_data::ReadPath;
 use canopy_data::writes::WritePath;
+use canopy_engine::Principal;
 use canopy_mongo::mongodb::bson::doc;
 use canopy_policy::Roles;
 use canopy_realtime::EngineSender;
@@ -215,7 +216,11 @@ impl Handler {
                 Ok((message, compressor)) => {
                     self.metrics.commands.fetch_add(1, Ordering::Relaxed);
                     let command = message.body.keys().next().map_or("", String::as_str);
-                    let reply = if self.limited(command, address) {
+                    let reply = if self
+                        .limits
+                        .as_ref()
+                        .is_some_and(|limits| limited(limits, command, address, session.principal()))
+                    {
                         if message.more_to_come {
                             continue;
                         }
@@ -251,13 +256,17 @@ impl Handler {
         }
         let _ = timeout(self.idle, stream.shutdown()).await;
     }
+}
 
-    fn limited(&self, command: &str, address: &str) -> bool {
-        !matches!(command, "hello" | "isMaster" | "ismaster" | "saslStart" | "saslContinue" | "endSessions")
-            && self
-                .limits
-                .as_ref()
-                .is_some_and(|limits| limits.request(None, "anon", &Roles::new(), address) > 0)
+fn limited(limits: &RateLimits, command: &str, address: &str, principal: Option<&Principal>) -> bool {
+    if matches!(command, "hello" | "isMaster" | "ismaster" | "saslStart" | "saslContinue" | "endSessions") {
+        return false;
+    }
+    match principal {
+        Some(principal) => {
+            limits.request(principal.key_id.as_deref(), &principal.subject, &principal.roles, address) > 0
+        }
+        None => limits.request(None, "anon", &Roles::new(), address) > 0,
     }
 }
 
@@ -269,4 +278,27 @@ async fn read_frame(stream: &mut (impl AsyncRead + Unpin), max_bytes: usize) -> 
     let remaining = header.length - HEADER_BYTES;
     let count = stream.take(remaining as u64).read_to_end(&mut frame).await.ok()?;
     (count == remaining).then_some(frame)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use canopy_auth::{BucketSpec, RateLimitOptions};
+
+    #[test]
+    fn wire_requests_use_the_authenticated_callers_budget() {
+        let limits = RateLimits::new(RateLimitOptions {
+            requests: BucketSpec { burst: 1.0, per_second: 1.0 },
+            now: Arc::new(|| 0.0),
+            ..RateLimitOptions::default()
+        });
+        let caller = |subject: &str| Principal { subject: subject.to_owned(), ..Principal::anon() };
+        let alice = caller("alice");
+        let bob = caller("bob");
+        let address = "127.0.0.1";
+        assert!(!limited(&limits, "find", address, Some(&alice)));
+        assert!(limited(&limits, "find", address, Some(&alice)));
+        assert!(!limited(&limits, "find", address, Some(&bob)));
+        assert!(!limited(&limits, "find", address, None));
+    }
 }
