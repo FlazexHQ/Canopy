@@ -1,4 +1,5 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process"
+import { createHash } from "node:crypto"
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
@@ -94,19 +95,34 @@ export interface InstallOptions {
 
 /** Returns the path of `mongod` for `version`, downloading and unpacking the official build once. */
 export async function installMongod(options: InstallOptions): Promise<string> {
+  if (!/^\d+\.\d+\.\d+$/.test(options.version))
+    throw new CanopyError(ErrorCode.ValidationFailed, "Expected a MongoDB version in x.y.z form")
   const target = join(options.cacheDir, options.version)
   const installed = findMongod(target)
   if (installed !== undefined) return installed
   const url = mongoArchiveUrl(options.version, process.platform, process.arch)
   options.log?.(`Downloading MongoDB ${options.version} from ${url} (once, into ${target})`)
-  const response = await (options.fetch ?? fetch)(url)
+  const download = options.fetch ?? fetch
+  const checksum = await download(`${url}.sha256`, { redirect: "error" })
+  if (!checksum.ok)
+    throw new CanopyError(
+      ErrorCode.Unavailable,
+      `MongoDB checksum request answered ${checksum.status}`,
+    )
+  const expected = (await checksum.text()).trim().split(/\s+/)[0]
+  if (expected === undefined || !/^[0-9a-f]{64}$/i.test(expected))
+    throw new CanopyError(ErrorCode.Unavailable, "Invalid MongoDB archive checksum")
+  const response = await download(url, { redirect: "error" })
   if (!response.ok)
     throw new CanopyError(ErrorCode.Unavailable, `GET ${url} answered ${response.status}`)
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  if (createHash("sha256").update(bytes).digest("hex") !== expected.toLowerCase())
+    throw new CanopyError(ErrorCode.Unavailable, "MongoDB archive checksum does not match")
   const staging = `${target}.partial`
   rmSync(staging, { recursive: true, force: true })
   mkdirSync(staging, { recursive: true })
   const archive = join(staging, url.slice(url.lastIndexOf("/") + 1))
-  writeFileSync(archive, new Uint8Array(await response.arrayBuffer()))
+  writeFileSync(archive, bytes)
   await extract(archive, staging)
   rmSync(archive)
   rmSync(target, { recursive: true, force: true })

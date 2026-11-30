@@ -184,21 +184,11 @@ async function main(): Promise<void> {
     "--setParameter",
     "wiredTigerFileHandleCloseMinimum=250",
   ]
-  // macOS starts processes with a soft limit of 256 open files, which a test run that creates many
-  // databases exhausts, so the server starts from a shell that raises its own limit first.
-  const child =
-    process.platform === "win32"
-      ? spawn(mongod, args, { detached: true, stdio: ["ignore", output, output] })
-      : spawn(
-          "/bin/sh",
-          [
-            "-c",
-            'ulimit -n 64000 2>/dev/null || ulimit -n 24576 2>/dev/null || ulimit -n 10240 2>/dev/null; exec "$0" "$@"',
-            mongod,
-            ...args,
-          ],
-          { detached: true, stdio: ["ignore", output, output] },
-        )
+  const child = spawn(mongod, args, {
+    detached: true,
+    shell: false,
+    stdio: ["ignore", output, output],
+  })
   child.unref()
   if (child.pid !== undefined) writeFileSync(join(dir, "mongod.pid"), `${child.pid}\n`)
   let exited: number | null | undefined

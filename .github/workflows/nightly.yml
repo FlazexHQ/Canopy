@@ -193,7 +193,12 @@ jobs:
           path: ${{ runner.temp }}/mongodb/binaries/${{ env.MONGODB_VERSION }}
           key: mongodb-binaries-${{ runner.os }}-${{ runner.arch }}-${{ env.MONGODB_VERSION }}
       - name: Start a MongoDB 8.0 replica set from the official binaries
-        run: bun packages/testing/scripts/mongod.ts --version "${{ env.MONGODB_VERSION }}" --dir "${{ runner.temp }}/mongodb"
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            ulimit -n 64000 || ulimit -n 24576 || ulimit -n 10240
+          fi
+          bun packages/testing/scripts/mongod.ts --version "$MONGODB_VERSION" --dir "$RUNNER_TEMP/mongodb"
       - if: steps.mongodb-cache.outputs.cache-hit != 'true'
         name: Save the MongoDB 8.0.34 binaries
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -543,7 +548,12 @@ jobs:
           key: mongodb-binaries-${{ runner.os }}-${{ runner.arch }}-${{ env.MONGODB_VERSION }}
       - if: runner.os != 'Linux'
         name: Start a MongoDB 8.0 replica set from the official binaries
-        run: bun packages/testing/scripts/mongod.ts --version "${{ env.MONGODB_VERSION }}" --dir "${{ runner.temp }}/mongodb"
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            ulimit -n 64000 || ulimit -n 24576 || ulimit -n 10240
+          fi
+          bun packages/testing/scripts/mongod.ts --version "$MONGODB_VERSION" --dir "$RUNNER_TEMP/mongodb"
       - if: runner.os != 'Linux' && steps.mongodb-cache.outputs.cache-hit != 'true'
         name: Save the MongoDB 8.0.34 binaries
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

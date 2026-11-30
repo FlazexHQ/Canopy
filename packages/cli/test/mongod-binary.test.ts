@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { createServer } from "node:net"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -71,11 +72,12 @@ describe("MongoDB from the official binaries", () => {
         ? join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "tar.exe")
         : "tar"
     execFileSync(tar, ["-a", "-cf", archive, "-C", source, "mongodb-fake"])
+    const bytes = await readFile(archive)
+    const checksum = createHash("sha256").update(bytes).digest("hex")
     const requested: string[] = []
     const fakeFetch = (async (input: string | URL | Request) => {
       requested.push(String(input))
-      const { readFile } = await import("node:fs/promises")
-      return new Response(new Uint8Array(await readFile(archive)))
+      return String(input) === `${url}.sha256` ? new Response(checksum) : new Response(bytes)
     }) as typeof fetch
     const cacheDir = join(root, "cache")
     const first = await installMongod({ version: "1.2.3", cacheDir, fetch: fakeFetch })
@@ -83,7 +85,7 @@ describe("MongoDB from the official binaries", () => {
     expect(existsSync(first)).toBe(true)
     const second = await installMongod({ version: "1.2.3", cacheDir, fetch: fakeFetch })
     expect(second).toBe(first)
-    expect(requested).toEqual([url])
+    expect(requested).toEqual([`${url}.sha256`, url])
     expect(existsSync(join(cacheDir, "1.2.3.partial"))).toBe(false)
   })
 
@@ -94,6 +96,16 @@ describe("MongoDB from the official binaries", () => {
       /answered 404/,
     )
     expect(existsSync(join(cacheDir, "9.9.9"))).toBe(false)
+  })
+
+  it("rejects a mismatched checksum before staging an archive", async () => {
+    const cacheDir = join(await folder(), "cache")
+    const fakeFetch = (async (input: string | URL | Request) =>
+      new Response(String(input).endsWith(".sha256") ? "0".repeat(64) : "archive")) as typeof fetch
+    await expect(installMongod({ version: "1.2.3", cacheDir, fetch: fakeFetch })).rejects.toThrow(
+      "MongoDB archive checksum does not match",
+    )
+    expect(existsSync(cacheDir)).toBe(false)
   })
 
   it("probes Docker without failing when it is absent", async () => {
