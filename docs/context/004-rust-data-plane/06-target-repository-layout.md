@@ -58,7 +58,7 @@ canopy/
 
 Completed in stage D0 task 2, all performance benchmarks and spike prototypes are consolidated under root `bench/`:
 - **Workspace Exception:** `bench/` is configured as a private Bun workspace package `@canopy/bench` in the root `package.json` workspaces list (`packages/*`, `apps/*`, `examples/*`, `bench`). This permits Bun's isolated linker to resolve workspace dependencies such as `@canopy/rest` and `mongodb` for workloads. Cargo workspaces remain restricted to `crates/*` and the two port packages.
-- **Workloads (`bench/workloads/`):** Contains `matcher/` (event cost, scenarios, throughput), `realtime/` (compare, fanout, stream probe, writer), `rest/` (read codec, write cost, scale, check, compare, profile top), and `wire/` (S13 wire workloads and driver probes).
+- **Workloads (`bench/workloads/`):** Contains `matcher/` (event cost, scenarios, throughput), `realtime/` (compare, fanout, stream probe, writer), `rest/` (write cost, scale, check, compare, profile top), and `wire/` (S13 wire workloads and driver probes).
 - **Baselines (`bench/baselines/`):** Houses committed baseline JSON metrics for `matcher/`, `realtime/`, and `rest/`.
 - **Spikes (`bench/spikes/`):** Relocated prototypes `S8` (Durable Objects fan-out), `S11` (native gateway), and `S12` (driver fidelity). S11 and S12 are standalone Cargo projects with their own `Cargo.lock` and workspace tables.
 - **Unified TypeScript Configuration:** Single `bench/tsconfig.json` referenced from root `tsconfig.json`.
