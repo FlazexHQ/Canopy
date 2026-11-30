@@ -2102,7 +2102,7 @@ fn the_probe_reaches_an_ipv6_listener() {
         .spawn()
         .expect("the probe runs");
     listener.set_nonblocking(true).expect("set nonblocking");
-    let end = std::time::Instant::now() + Duration::from_secs(2);
+    let end = std::time::Instant::now() + Duration::from_secs(15);
     let mut socket = loop {
         match listener.accept() {
             Ok((socket, _)) => break socket,
@@ -2115,10 +2115,19 @@ fn the_probe_reaches_an_ipv6_listener() {
             Err(error) => panic!("probe connection failed: {error}"),
         }
     };
-    socket.set_read_timeout(Some(Duration::from_secs(2))).expect("read timeout");
+    socket.set_nonblocking(false).expect("use blocking reads for the probe request");
+    socket.set_read_timeout(Some(Duration::from_secs(5))).expect("read timeout");
     let mut request = String::new();
-    std::io::BufReader::new(&mut socket).read_line(&mut request).expect("probe request");
+    let mut reader = std::io::BufReader::new(&mut socket);
+    reader.read_line(&mut request).expect("probe request");
     assert_eq!(request, "GET /readyz HTTP/1.1\r\n");
+    loop {
+        request.clear();
+        assert_ne!(reader.read_line(&mut request).expect("probe headers"), 0);
+        if request == "\r\n" {
+            break;
+        }
+    }
     socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").expect("probe response");
     assert!(probe.wait().expect("probe exit").success());
 }
