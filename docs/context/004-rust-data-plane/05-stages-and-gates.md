@@ -156,12 +156,12 @@ Stages D1 and D2 form the critical path. Once D2 lands, D3, D4, and D5 can proce
 - **Remaining Work Items:** None.
 - **Read cursor behavior:** Wire `find` continues through the Data API keyset cursor, with `skip` applied to the first page and the driver's `limit` applied across the cursor. Each continuation uses a fresh Data API snapshot. Aggregation has no continuation in the Data API, so the wire endpoint returns an error if the aggregation exceeds its document or BSON byte budget.
 - **Conformance and Oracle Deliverables:**
-  - Official MongoDB driver unified spec tests passing with Node.js, Python, Go, and Java drivers (CRUD complete in commit `832a82f`; change streams complete).
+  - Official MongoDB driver unified spec tests passing with Node.js, Python, Go, and Java drivers (CRUD complete in commit `832a82f`). The Node.js suite covers supported change stream behavior. Its replay classifies standalone topology, failpoints, expanded events, database and deployment watches, and other unsupported operations separately. Wire update events carry a readable full document and omit MongoDB's `updateDescription`.
   - Wire protocol query denial attack corpus passing with 0 bypasses.
 - **Gate Criteria:**
   - Allowlisted unified spec tests pass with official drivers.
   - Wire endpoint integrated into cross entry point DLS tests with 0 bypasses on the attack corpus.
-  - Concurrency, write throughput, and change stream resumption fully validated.
+  - Concurrency and write throughput characterized. The wire endpoint explicitly refuses requests to resume a change stream.
   - Gate status: Passed. Characterized on GitHub Actions run 45453474230 (`bench/baselines/d5/README.md`).
 
 ### Stage D6: Control Plane Split

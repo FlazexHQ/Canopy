@@ -93,7 +93,7 @@ collection, `PATCH`, `PUT` and `DELETE` on a document and `POST /rest/v1/_batch`
 transactions with the idempotency records in the meta database, the `{id}` types of `rest.idTypes`, records kept
 `rest.mutationTtlSeconds` long, `rest.explainDenials` in development and an audit entry per committed write when
 `audit.dataWrites` is set (the launcher passes all four from the server's configuration). The `graphql` and `storage`
-selections serve their configured paths. Unselected paths and methods go to the upstream server. An unknown
+selections serve their configured paths. Requests outside native route ownership go to the upstream server. On a path it owns, the gateway can reject an unsupported method with `405`. An unknown
 route name stops the gateway at startup. With `rest: false`, explicitly selecting an individual route other
 than `storage` also stops it. A route reads with the gateway's own MongoDB client, with the keys, JWKS,
 revocations and policies the realtime sessions use (the policies are read again
