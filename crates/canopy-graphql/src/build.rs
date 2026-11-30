@@ -609,17 +609,13 @@ fn writable_input(builder: &mut Builder<'_>, model: &Model, op: Operation, suffi
     let require = op == Operation::Insert;
     let mut fields: Vec<InputValue> = Vec::new();
     let mut map = FieldMap::default();
+    let reserved: HashSet<_> = shape.fields.iter().map(|(field, _)| field_name(field)).collect();
     for (field, spec) in &shape.fields {
         if op == Operation::Update && field == "_id" {
             continue;
         }
-        let gql = field_name(field);
-        if gql == "_extra"
-            || INHERITED_INPUT_FIELDS.contains(&gql.as_str())
-            || fields.iter().any(|existing| existing.name == gql)
-        {
-            continue;
-        }
+        let name = field_name(field);
+        let gql = if field == "_id" { name } else { writable_name(&name, &reserved, &fields) };
         map.fields.push((gql.clone(), field.clone()));
         let ty = Builder::input_type(&spec.shape);
         let ty = if require && strict && spec.required && field != "_id" { ty.non_null() } else { ty };
@@ -642,6 +638,21 @@ fn writable_input(builder: &mut Builder<'_>, model: &Model, op: Operation, suffi
         Some(type_name)
     };
     WritableInput { type_name, map, shape }
+}
+
+fn writable_name(name: &str, reserved: &HashSet<String>, fields: &[InputValue]) -> String {
+    let used = |name: &str| fields.iter().any(|field| field.name == name);
+    if !["_id", "_extra"].contains(&name) && !INHERITED_INPUT_FIELDS.contains(&name) && !used(name) {
+        return name.to_owned();
+    }
+    let mut index = 2;
+    loop {
+        let candidate = format!("{name}_{index}");
+        if !reserved.contains(&candidate) && !used(&candidate) {
+            return candidate;
+        }
+        index += 1;
+    }
 }
 
 fn add_mutations(builder: &mut Builder<'_>, model: &Model, mutation: &mut Vec<FieldDef>) -> CollectionPlan {
@@ -765,4 +776,72 @@ fn add_mutations(builder: &mut Builder<'_>, model: &Model, mutation: &mut Vec<Fi
         ));
     }
     plan
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn required_document_fields_have_safe_distinct_insert_names() {
+        let engine = PolicyEngine::new(canopy_mongo::policies_from_stored(&[], None).unwrap());
+        let ctx = RequestContext {
+            roles: [canopy_policy::Role::SERVICE].into_iter().collect(),
+            claims: None,
+            ctx: None,
+            now: 0,
+        };
+        let name = "widgets".to_owned();
+        let schemas = HashMap::from([(
+            name.clone(),
+            CollectionSchema {
+                name: name.clone(),
+                shape: ObjectShape {
+                    fields: ["constructor", "constructor_2", "toString"]
+                        .map(|name| {
+                            (
+                                name.to_owned(),
+                                Field {
+                                    shape: Shape::Scalar { scalar: ScalarType::String, values: None },
+                                    required: true,
+                                },
+                            )
+                        })
+                        .into_iter()
+                        .collect(),
+                    open: false,
+                },
+                source: SchemaSource::Validator,
+                sampled: None,
+            },
+        )]);
+        let schema = build_schema(&SchemaInput {
+            engine: &engine,
+            ctx: &ctx,
+            collections: std::slice::from_ref(&name),
+            schemas: &schemas,
+            config: &HashMap::new(),
+            subscriptions: false,
+            default_limit: 10,
+            max_limit: 100,
+        });
+        let sdl = schema.sdl();
+        let (_, inputs) = sdl.split_once("input WidgetInsert {").unwrap();
+        let (insert, _) = inputs.split_once('}').unwrap();
+        for field in ["constructor_2", "constructor_3", "toString_2"] {
+            assert!(insert.lines().any(|line| line.trim() == format!("{field}: String!")), "{insert}");
+        }
+        assert!(!insert.contains("_extra"));
+        let plan = &schema.collections[&name];
+        assert_eq!(
+            plan.insert_map
+                .fields
+                .iter()
+                .find(|(gql, _)| gql == "constructor_3")
+                .map(|(_, field)| field.as_str()),
+            Some("constructor")
+        );
+    }
 }
