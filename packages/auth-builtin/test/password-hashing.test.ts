@@ -24,6 +24,11 @@ describe("portable password hashes", () => {
     expect(await verifyArgon2id(PASSWORD, hash.replace("m=19456", "m=999999"))).toBe(false)
   })
 
+  it("rejects an oversized malformed PHC string", async () => {
+    const stored = `$argon2id$v=19$m=19456,t=2,p=1$${"A".repeat(100_000)}`
+    expect(await verifyArgon2id(PASSWORD, stored)).toBe(false)
+  })
+
   it("encodes the current work factors and verifies freshly generated hashes", async () => {
     const hash = await hashArgon2id(PASSWORD)
     expect(hash).toMatch(/^\$argon2id\$v=19\$m=19456,t=2,p=1\$/)

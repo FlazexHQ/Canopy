@@ -74,7 +74,9 @@ export async function hashArgon2id(password: string): Promise<string> {
 }
 
 function unpaddedBase64(bytes: Uint8Array): string {
-  return Buffer.from(bytes).toString("base64").replace(/=+$/, "")
+  const encoded = Buffer.from(bytes).toString("base64")
+  const padding = encoded.indexOf("=")
+  return padding < 0 ? encoded : encoded.slice(0, padding)
 }
 
 /** Checks a Canopy Argon2id PHC string with bounded work factors and a constant time comparison. */

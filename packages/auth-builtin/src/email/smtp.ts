@@ -152,8 +152,12 @@ function base64Lines(text: string): string {
 }
 
 function address(value: string): string {
-  const match = /<([^>]+)>\s*$/.exec(value)
-  const bare = (match?.[1] ?? value).trim()
+  const trimmed = value.trimEnd()
+  const end = trimmed.length - 1
+  const start = trimmed.endsWith(">")
+    ? trimmed.indexOf("<", trimmed.lastIndexOf(">", end - 1) + 1)
+    : -1
+  const bare = (start >= 0 && start + 1 < end ? trimmed.slice(start + 1, end) : trimmed).trim()
   if (/[\r\n<>]/.test(bare))
     throw new CanopyError(ErrorCode.ValidationFailed, "Invalid email address")
   return bare

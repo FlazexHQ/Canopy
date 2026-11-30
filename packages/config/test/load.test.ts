@@ -125,6 +125,12 @@ export default defineConfig({
 })
 
 describe("parseEnvFile", () => {
+  it("skips long malformed assignments and preserves the next valid value", () => {
+    const malformed = `export ${" ".repeat(100_000)}KEY ? invalid`
+    const parsed = parseEnvFile(`${malformed}\r\nexport GOOD=a=b\r\n`)
+    expect([...parsed]).toEqual([["GOOD", "a=b"]])
+  })
+
   it("parses quotes, comments, export and escapes", () => {
     const parsed = parseEnvFile(
       [

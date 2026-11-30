@@ -64,9 +64,13 @@ export function parseEnvFile(text: string): Map<string, string> {
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim()
     if (line === "" || line.startsWith("#")) continue
-    const match = /^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line)
-    if (match === null) continue
-    let value = match[2] ?? ""
+    const separator = line.indexOf("=")
+    if (separator < 0) continue
+    const assignment = line.slice(0, separator).trimEnd()
+    const key = /^export\s/.test(assignment) ? assignment.slice(6).trimStart() : assignment
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue
+    let value = line.slice(separator + 1).trimStart()
+    if (/[\r\u2028\u2029]/.test(value)) continue
     const quote = value[0]
     let close = -1
     if (quote === '"' || quote === "'") {
@@ -86,7 +90,7 @@ export function parseEnvFile(text: string): Map<string, string> {
       if (comment >= 0) value = value.slice(0, comment)
       value = value.trim()
     }
-    out.set(match[1] ?? "", value)
+    out.set(key, value)
   }
   return out
 }

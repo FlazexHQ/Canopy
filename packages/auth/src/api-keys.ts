@@ -42,7 +42,7 @@ export function apiKeyKind(value: string): ApiKeyKind | undefined {
   return match[1] === "pk" ? "publishable" : "secret"
 }
 
-/** The stored hash of a key. Secret keys are only ever stored in this form. */
+/** The stored SHA-256 digest of a generated API key with about 190 bits of entropy. */
 export function hashApiKey(key: string): string {
   return `sha256:${sha256(key).toString("hex")}`
 }
