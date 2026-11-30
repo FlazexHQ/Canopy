@@ -184,6 +184,13 @@ async function main(): Promise<void> {
     "--setParameter",
     "wiredTigerFileHandleCloseMinimum=250",
   ]
+  if (process.platform !== "win32") {
+    const limit = execFileSync("/bin/sh", ["-c", "ulimit -n"], { encoding: "utf8" }).trim()
+    if (limit !== "unlimited" && Number(limit) < 10_240)
+      console.warn(
+        `mongod inherits an open file limit of ${limit}, which a full test run exhausts; raise it first with ulimit -n 64000`,
+      )
+  }
   const child = spawn(mongod, args, {
     detached: true,
     shell: false,
