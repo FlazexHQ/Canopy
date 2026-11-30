@@ -261,3 +261,16 @@ async fn sweep_reports_an_unavailable_upload_directory() -> TestResult {
     assert_error(backend.sweep(0).await, ErrorCode::Internal, "The local storage operation failed");
     Ok(())
 }
+
+#[tokio::test]
+async fn bucket_names_reserved_by_windows_have_distinct_physical_paths() -> TestResult {
+    let folder = TestFolder::new()?;
+    let backend = folder.backend()?;
+    for bucket in ["con", "com1", "aux"] {
+        let key = format!("{bucket}/file");
+        backend.put(&key, bucket.as_bytes().to_vec(), CONTENT_TYPE).await?;
+        assert_eq!(backend.get(&key, None).await?.try_concat().await?, bucket.as_bytes());
+        assert!(folder.0.join("objects").join(format!("~{bucket}")).join("file").is_file());
+    }
+    Ok(())
+}

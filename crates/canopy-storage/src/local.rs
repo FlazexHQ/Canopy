@@ -57,11 +57,14 @@ impl LocalBackend {
 
     fn object_path(&self, key: &str) -> Result<PathBuf, CanopyError> {
         let mut path = self.objects.clone();
-        for segment in key.split('/') {
-            if !valid_segment(segment) {
+        for (index, segment) in key.split('/').enumerate() {
+            if valid_segment(segment) {
+                path.push(segment);
+            } else if index == 0 && crate::paths::is_bucket_name(segment) {
+                path.push(format!("~{segment}"));
+            } else {
                 return Err(internal(format!("The storage key {key} is not valid")));
             }
-            path.push(segment);
         }
         Ok(path)
     }
