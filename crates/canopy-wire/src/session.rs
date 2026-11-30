@@ -23,6 +23,7 @@ pub struct Session {
     limits: Option<Arc<RateLimits>>,
     address: String,
     connection_id: i64,
+    max_message_bytes: i32,
     compressors: Vec<Compressor>,
     conversation_id: i32,
     conversation: Option<Conversation>,
@@ -44,6 +45,7 @@ impl Session {
             limits,
             address: address.to_string(),
             connection_id,
+            max_message_bytes: 48_000_000,
             compressors: Vec::new(),
             conversation_id: 0,
             conversation: None,
@@ -59,12 +61,20 @@ impl Session {
     /// comments as metadata and applies the Data API snapshot and time limits even when the
     /// driver supplies read preferences or read concern. A positive maxTimeMS can shorten that limit.
     ///
-    /// A find with no positive limit returns at most the configured maximum. Cursors hold one
-    /// bounded snapshot and belong to the connection that created them. Unexposed collections
+    /// Each find page returns at most the configured page size. Cursors belong to the connection
+    /// that created them and can refill from a fresh snapshot. If a document's sort key changes
+    /// between pages, the document can be repeated or missed. Unexposed collections
     /// return Unauthorized without revealing whether the collection exists.
     #[must_use]
     pub fn with_read_path(mut self, path: Arc<ReadPath>) -> Self {
         self.reads = Some(Reads::new(path));
+        self
+    }
+
+    /// Sets the total message size advertised in hello to the transport's parser limit.
+    #[must_use]
+    pub fn with_max_message_bytes(mut self, bytes: usize) -> Self {
+        self.max_message_bytes = i32::try_from(bytes).unwrap_or(i32::MAX);
         self
     }
 
@@ -109,21 +119,27 @@ impl Session {
         let command = message.body.keys().next().map_or("", String::as_str);
         let response = match command {
             "hello" | "isMaster" | "ismaster" => {
-                let negotiated = handshake::negotiate(&message.body);
-                let response = handshake::hello(
+                if let Some(negotiated) = handshake::negotiate(&message.body) {
+                    self.compressors = negotiated;
+                }
+                let mut reply = handshake::hello(
                     command,
                     &message.body,
                     self.connection_id,
                     !self.authenticator.configured_service_keys().is_empty(),
                     self.authenticator.api_keys.is_some(),
-                    negotiated.as_deref(),
+                    &self.compressors,
                 );
-                if let Some(negotiated) = negotiated {
-                    self.compressors = negotiated;
+                reply.insert("maxMessageSizeBytes", self.max_message_bytes);
+                if let Some(writes) = &self.writes {
+                    let limit = writes.limits().max_batch.min(writes.limits().max_insert_many);
+                    reply.insert("maxWriteBatchSize", i32::try_from(limit).unwrap_or(i32::MAX));
                 }
-                response
+                reply
             }
-            "ping" | "endSessions" => {
+            "endSessions" if message.body.get_str("$db").ok() == Some("admin") => doc! { "ok": 1.0 },
+            "endSessions" => error(13, "Unauthorized", "Unauthorized"),
+            "ping" => {
                 if self.reads.as_ref().is_none_or(|reads| reads.accepts_database(&message.body)) {
                     doc! { "ok": 1.0 }
                 } else {
@@ -196,14 +212,11 @@ impl Session {
                 self.conversation = exchange.next;
                 exchange.response
             }
-            Err(failure) => {
+            Err(Failure::Invalid) => {
                 if let Some(limits) = &self.limits {
                     limits.authentication_failed(&self.address);
                 }
-                match failure {
-                    Failure::Invalid => error(18, "AuthenticationFailed", "Authentication failed."),
-                    Failure::Expired => reauthentication_required(),
-                }
+                error(18, "AuthenticationFailed", "Authentication failed.")
             }
         }
     }

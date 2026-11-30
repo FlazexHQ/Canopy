@@ -297,7 +297,10 @@ fn requires_exactly_one_body() {
 
 #[test]
 fn rejects_unknown_section_kind() {
-    assert_reply(&op_msg(0, "05"), 40432, "Location40432", "Unknown section kind 5");
+    assert_eq!(
+        parse_message(&op_msg(0, "05"), MAX),
+        Err(WireError::CloseConnection("Unknown OP_MSG section kind"))
+    );
 }
 
 #[test]

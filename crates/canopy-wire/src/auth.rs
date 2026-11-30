@@ -4,8 +4,11 @@ use std::sync::OnceLock;
 use base64ct::{Base64, Encoding as _};
 use canopy_auth::{ApiKeys, Authenticator, ScramVerifier};
 use canopy_engine::Principal;
-use canopy_mongo::mongodb::bson::{Binary, Document, doc, spec::BinarySubtype};
-use canopy_protocol::ErrorCode;
+use canopy_mongo::mongodb::bson::{
+    Binary, Document, doc,
+    raw::{RawBsonRef, RawDocument},
+    spec::BinarySubtype,
+};
 use ring::{digest, hmac, pbkdf2, rand};
 use subtle::{Choice, ConstantTimeEq as _};
 
@@ -19,7 +22,6 @@ static DECOY_KEY: OnceLock<Option<[u8; 32]>> = OnceLock::new();
 #[derive(Clone, Copy)]
 pub(crate) enum Failure {
     Invalid,
-    Expired,
 }
 
 pub(crate) enum Conversation {
@@ -205,15 +207,16 @@ pub(crate) async fn start(
             if command.get_str("$db").ok() != Some("$external") || bytes.len() > 1024 * 1024 {
                 return Err(Failure::Invalid);
             }
-            let mut remaining = bytes;
-            let token = Document::from_reader(&mut remaining).map_err(|_| Failure::Invalid)?;
-            if !remaining.is_empty() {
+            let token = RawDocument::from_bytes(bytes).map_err(|_| Failure::Invalid)?;
+            let mut fields = token.into_iter();
+            let Some(Ok((name, RawBsonRef::String(jwt)))) = fields.next() else {
+                return Err(Failure::Invalid);
+            };
+            if name.as_str() != "jwt" || fields.next().is_some() {
                 return Err(Failure::Invalid);
             }
-            let jwt = token.get_str("jwt").map_err(|_| Failure::Invalid)?;
-            let principal = authenticator.authenticate_access_token(jwt).await.map_err(|error| {
-                if error.code() == ErrorCode::TokenExpired { Failure::Expired } else { Failure::Invalid }
-            })?;
+            let principal =
+                authenticator.authenticate_access_token(jwt).await.map_err(|_| Failure::Invalid)?;
             Ok(Exchange { response: reply(id, &[], true), principal: Some(principal), next: None })
         }
         Ok("SCRAM-SHA-256") => {

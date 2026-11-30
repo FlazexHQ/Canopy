@@ -375,19 +375,23 @@ impl Reads {
             return Err(bad("Too many cursor IDs"));
         }
         let ids = ids.iter().map(|id| cursor_number(Some(id))).collect::<Result<Vec<_>>>()?;
-        for id in &ids {
-            if !self.cursors.get(id).is_some_and(|cursor| cursor.collection == collection)
-                && !self.watches.get(id).is_some_and(|cursor| cursor.collection == collection)
-            {
-                return Err(cursor_not_found());
+        let (mut killed, mut missing) = (Vec::new(), Vec::new());
+        for id in ids {
+            if self.cursors.get(&id).is_some_and(|cursor| cursor.collection == collection) {
+                self.cursors.remove(&id);
+                killed.push(id);
+            } else if self.watches.get(&id).is_some_and(|cursor| cursor.collection == collection) {
+                self.watches.remove(&id);
+                killed.push(id);
+            } else {
+                missing.push(id);
             }
         }
-        for id in &ids {
-            self.cursors.remove(id);
-            self.watches.remove(id);
+        if killed.is_empty() && !missing.is_empty() {
+            return Err(cursor_not_found());
         }
         Ok(
-            doc! { "cursorsKilled": ids, "cursorsNotFound": [], "cursorsAlive": [], "cursorsUnknown": [], "ok": 1.0 },
+            doc! { "cursorsKilled": killed, "cursorsNotFound": missing, "cursorsAlive": [], "cursorsUnknown": [], "ok": 1.0 },
         )
     }
 

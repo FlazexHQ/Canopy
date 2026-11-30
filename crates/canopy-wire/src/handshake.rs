@@ -20,13 +20,12 @@ pub(crate) fn hello(
     connection_id: i64,
     service_enabled: bool,
     stored_keys_enabled: bool,
-    compressors: Option<&[Compressor]>,
+    compressors: &[Compressor],
 ) -> Document {
     let writable = if command == "hello" { "isWritablePrimary" } else { "ismaster" };
     let mut reply = doc! {
         "msg": "isdbgrid",
         "maxBsonObjectSize": 16_777_216,
-        "maxMessageSizeBytes": 48_000_000,
         "maxWriteBatchSize": 100_000,
         "localTime": DateTime::now(),
         "logicalSessionTimeoutMinutes": 30,
@@ -37,7 +36,7 @@ pub(crate) fn hello(
         "ok": 1.0,
     };
     reply.insert(writable, true);
-    if let Some(compressors) = compressors {
+    if !compressors.is_empty() {
         reply.insert(
             "compression",
             compressors.iter().map(|compressor| compressor.name()).collect::<Vec<_>>(),

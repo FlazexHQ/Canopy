@@ -19,6 +19,7 @@ const MORE_TO_COME: u32 = 2;
 const EXHAUST_ALLOWED: u32 = 1 << 16;
 const UNKNOWN_REQUIRED_FLAGS: u32 = 0xffff & !(CHECKSUM_PRESENT | MORE_TO_COME);
 const MAX_BSON_DEPTH: usize = 100;
+const MAX_BSON_BYTES: usize = 16 * 1024 * 1024;
 
 /// The 16 byte header shared by MongoDB wire messages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +136,10 @@ pub fn parse_message(bytes: &[u8], max_message_size: usize) -> Result<Message, W
                     "ok": 0.0, "errmsg": error.message.as_ref(), "code": code, "codeName": code_name,
                 },
             },
-            None => WireError::CloseConnection("Invalid legacy handshake framing"),
+            None => WireError::CloseConnection(match error.message {
+                Cow::Borrowed(message) => message,
+                Cow::Owned(_) => "Invalid message framing",
+            }),
         }
     })?;
     Ok(Message {
@@ -306,7 +310,10 @@ impl<'a> Bytes<'a> {
 
     fn document(&mut self) -> Result<Document, ParseFailure> {
         let size = self.0.first_chunk::<4>().copied().map(i32::from_le_bytes).ok_or_else(overflow)?;
-        let size = usize::try_from(size).ok().filter(|size| *size >= 5).ok_or_else(invalid_bson)?;
+        let size = usize::try_from(size)
+            .ok()
+            .filter(|size| (5..=MAX_BSON_BYTES).contains(size))
+            .ok_or_else(invalid_bson)?;
         let bytes = self.take(size).ok_or_else(overflow)?;
         let raw = RawDocument::from_bytes(bytes).map_err(|_| invalid_bson())?;
         validate_document(raw, 1)?;
@@ -381,11 +388,10 @@ fn parse_sections(mut bytes: Bytes<'_>) -> Result<Document, ParseFailure> {
                 sequences.push((name, documents));
             }
             _ => {
-                return Err(ParseFailure::reply(
-                    40432,
-                    "Location40432",
-                    format!("Unknown section kind {kind}"),
-                ));
+                return Err(ParseFailure {
+                    code: None,
+                    message: Cow::Borrowed("Unknown OP_MSG section kind"),
+                });
             }
         }
     }

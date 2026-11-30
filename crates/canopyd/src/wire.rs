@@ -179,6 +179,7 @@ impl Handler {
         _connection: Connection,
     ) {
         let session = Session::new(self.auth.clone(), self.limits.clone(), peer, id)
+            .with_max_message_bytes(self.max_bytes)
             .with_read_path(Arc::clone(&self.reads))
             .with_write_path(Arc::clone(&self.writes))
             .with_realtime(self.realtime.clone());

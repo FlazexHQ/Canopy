@@ -74,15 +74,31 @@ impl Compressor {
             }
             Self::Zlib => {
                 let mut decoder = Decompress::new(true);
-                output.resize(start + size + 1, 0);
-                if decoder.decompress(input, &mut output[start..], FlushDecompress::Finish).ok()
-                    != Some(Status::StreamEnd)
-                    || decoder.total_out() != size as u64
-                    || decoder.total_in() != input.len() as u64
-                {
-                    return Err(invalid);
+                let mut buffer = [0; 8192];
+                loop {
+                    let consumed = decoder.total_in() as usize;
+                    let decoded = decoder.total_out() as usize;
+                    let limit = buffer.len().min(size - decoded + 1);
+                    let Ok(status) =
+                        decoder.decompress(&input[consumed..], &mut buffer[..limit], FlushDecompress::None)
+                    else {
+                        return Err(invalid);
+                    };
+                    let total = decoder.total_out() as usize;
+                    if total > size {
+                        return Err(invalid);
+                    }
+                    output.extend_from_slice(&buffer[..total - decoded]);
+                    if status == Status::StreamEnd {
+                        if total != size || decoder.total_in() != input.len() as u64 {
+                            return Err(invalid);
+                        }
+                        break;
+                    }
+                    if total == decoded && decoder.total_in() == consumed as u64 {
+                        return Err(invalid);
+                    }
                 }
-                output.truncate(start + size);
             }
             Self::Zstd => {
                 let mut decoder = FrameDecoder::new();
@@ -108,5 +124,22 @@ impl Compressor {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zlib_output_capacity_follows_decoded_bytes() {
+        let input = Compressor::Zlib.compress(b"canopy").unwrap();
+        let mut output = Vec::with_capacity(16);
+        assert_eq!(
+            Compressor::Zlib.decompress(&input, &mut output, 64, 64),
+            Err(WireError::CloseConnection("Invalid compressed message or size mismatch"))
+        );
+        assert_eq!(output.capacity(), 16);
     }
 }

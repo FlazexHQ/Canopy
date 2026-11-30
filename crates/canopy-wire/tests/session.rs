@@ -89,12 +89,29 @@ async fn hello_negotiates_supported_compressors_in_client_order() {
     assert_eq!(session.compressors(), &[Compressor::Zlib, Compressor::Zstd, Compressor::Snappy]);
 
     let reply = command(&mut session, doc! { "hello": 1 }).await;
-    assert!(!reply.contains_key("compression"));
-    assert_eq!(session.compressors(), &[Compressor::Zlib, Compressor::Zstd, Compressor::Snappy]);
+    assert_eq!(reply.get_array("compression").unwrap(), &vec!["zlib".into(), "zstd".into(), "snappy".into()]);
+    for offer in [Vec::<&str>::new(), vec!["unknown"]] {
+        command(&mut session, doc! { "hello": 1, "compression": ["zlib"] }).await;
+        let reply = command(&mut session, doc! { "hello": 1, "compression": offer }).await;
+        assert!(!reply.contains_key("compression"));
+        assert!(session.compressors().is_empty());
+    }
+}
 
-    let reply = command(&mut session, doc! { "hello": 1, "compression": ["unknown"] }).await;
-    assert!(reply.get_array("compression").unwrap().is_empty());
-    assert!(session.compressors().is_empty());
+#[tokio::test]
+async fn hello_advertises_the_transport_message_limit() {
+    let mut session = session().with_max_message_bytes(32_768);
+    let reply = command(&mut session, doc! { "hello": 1 }).await;
+    assert_eq!(reply.get_i32("maxMessageSizeBytes").unwrap(), 32_768);
+}
+
+#[tokio::test]
+async fn end_sessions_accepts_only_the_admin_database() {
+    let mut session = session();
+    let reply = command(&mut session, doc! { "endSessions": [], "$db": "admin" }).await;
+    assert_eq!(reply.get_f64("ok").unwrap(), 1.0);
+    let reply = command(&mut session, doc! { "endSessions": [], "$db": "app" }).await;
+    assert_eq!(reply.get_i32("code").unwrap(), 13);
 }
 
 #[tokio::test]
@@ -177,12 +194,22 @@ async fn oidc_token_alone_authenticates_with_claimed_roles() {
 }
 
 #[tokio::test]
-async fn oidc_requests_reauthentication_for_expired_token() {
+async fn oidc_rejects_an_expired_token_during_authentication() {
     let mut session = session();
     let token = common::token(DateTime::now().timestamp_millis() / 1000 - 60);
     let reply = command(&mut session, sasl("MONGODB-OIDC", doc! { "jwt": token }.to_vec().unwrap())).await;
-    assert_eq!(reply.get_i32("code").unwrap(), 391);
-    assert_eq!(reply.get_str("codeName").unwrap(), "ReauthenticationRequired");
+    assert_eq!(reply.get_i32("code").unwrap(), 18);
+    assert_eq!(reply.get_str("codeName").unwrap(), "AuthenticationFailed");
+    assert!(session.principal().is_none());
+}
+
+#[tokio::test]
+async fn oidc_rejects_unexpected_payload_fields() {
+    let mut session = session();
+    let token = common::token(DateTime::now().timestamp_millis() / 1000 + 600);
+    let payload = doc! { "jwt": token, "extra": { "value": 1 } }.to_vec().unwrap();
+    let reply = command(&mut session, sasl("MONGODB-OIDC", payload)).await;
+    assert_eq!(reply.get_i32("code").unwrap(), 18);
     assert!(session.principal().is_none());
 }
 
