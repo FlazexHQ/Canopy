@@ -18,6 +18,10 @@ env:
   # shipping profile of Cargo.toml (thin LTO, one codegen unit), so their caches use other keys.
   CARGO_PROFILE_RELEASE_LTO: "off"
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  # Every CI build starts from a fresh checkout, so incremental state is never reused and only bloats the caches.
+  # Line tables keep file and line numbers in test backtraces at a fraction of the size of full debug info.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   check:
@@ -72,8 +76,9 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-crates-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: cargo-crates-${{ runner.os }}-${{ runner.arch }}-
+            fuzz/target/
+          key: cargo-crates-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'fuzz/Cargo.lock') }}
+          restore-keys: cargo-crates-v2-${{ runner.os }}-${{ runner.arch }}-
       - run: cargo fmt --all --check
       - name: The cargo fuzz targets, a workspace of their own, are formatted and compile
         run: |
@@ -82,6 +87,8 @@ jobs:
       - run: cargo clippy --locked --all-targets -- -D warnings
       - name: Unit tests and the filter vectors recorded from MongoDB
         run: cargo test --locked
+      - if: steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/cargo-prune
       - name: Save the Cargo registry and build output
         if: steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -91,6 +98,7 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
+            fuzz/target/
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
       - name: Licenses, advisories, bans and sources of every crate (cargo deny)
         if: runner.os == 'Linux'
@@ -163,8 +171,11 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-native-nolto-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: cargo-native-nolto-${{ runner.os }}-${{ runner.arch }}-
+          # The install test and the gateway build of the platform Bun jobs restore this cache too, without saving
+          # their own, so it holds every dependency of the addon, the WebAssembly fallback, canopyd and the
+          # canopy-authn tests (it is saved at the end of this job, after all of them are built).
+          key: cargo-native-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: cargo-native-v2-${{ runner.os }}-${{ runner.arch }}-
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: ${{ env.BUN_VERSION }}
@@ -179,16 +190,9 @@ jobs:
           bun --filter @canopy/wasm build:native
       - name: Build the native gateway, which the realtime conformance suite and the DLS equivalence test run against
         run: cargo build --release --locked -p canopyd
-      - name: Save the Cargo registry and build output
-        if: steps.cargo-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+      - name: Build the canopy-authn tests
+        id: rust-build
+        run: cargo test --locked -p canopy-authn --no-run
       - if: runner.os == 'Linux'
         name: Start a MongoDB 8.0 replica set in Docker
         run: docker compose -f deploy/compose/dev.yaml up -d --wait
@@ -254,6 +258,18 @@ jobs:
       - if: failure() && runner.os != 'Linux'
         shell: bash
         run: grep -v '"ctx":"ftdc"' "$RUNNER_TEMP/mongodb/mongod.log" | tail -n 100 || true
+      - if: "!cancelled() && steps.rust-build.outcome == 'success' && steps.cargo-cache.outputs.cache-hit != 'true'"
+        uses: ./.github/actions/cargo-prune
+      - name: Save the Cargo registry and build output
+        if: "!cancelled() && steps.rust-build.outcome == 'success' && steps.cargo-cache.outputs.cache-hit != 'true'"
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   install:
     name: Install test (${{ matrix.os }})
@@ -276,8 +292,7 @@ jobs:
         run: |
           rustup toolchain install
           rustup target add wasm32-wasip1-threads
-      - name: Restore the Cargo registry and build output
-        id: cargo-cache
+      - name: Restore the Cargo registry and build output of the Rust engine job (it alone saves them)
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -285,23 +300,13 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: cargo-native-nolto-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          restore-keys: cargo-native-nolto-${{ runner.os }}-${{ runner.arch }}-
+          key: cargo-native-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: cargo-native-v2-${{ runner.os }}-${{ runner.arch }}-
       - run: bun install --frozen-lockfile
       - name: Build and pack the addon of this platform and the WebAssembly fallback, and build the Workers and browser build
         run: |
           bun --filter @canopy/native build:native --pack
           bun --filter @canopy/wasm build:native
-      - name: Save the Cargo registry and build output
-        if: steps.cargo-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
       - name: Pack every package, install the tarballs with Bun, npm, pnpm and Yarn, import every entry point, fall back to WebAssembly
         run: bun packages/testing/scripts/install-test.ts --build
 
@@ -392,6 +397,17 @@ jobs:
       - if: matrix.runtime != 'bun'
         name: Unit, integration and differential tests (Node.js)
         run: node node_modules/vitest/vitest.mjs run
+      - if: matrix.runtime == 'bun'
+        name: Restore the Cargo registry and build output of the Rust engine job (it alone saves them)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: cargo-native-v2-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: cargo-native-v2-${{ runner.os }}-${{ runner.arch }}-
       - if: matrix.runtime == 'bun'
         name: Build the native gateway
         run: |
@@ -562,8 +578,11 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - uses: ./.github/actions/canopy-js
-      - name: Build the Rust canopy image
-        run: docker build -f deploy/docker/canopyd.Dockerfile --build-context canopyjs=../Canopy.js -t canopy:ci .
+      - name: Build the Rust canopy image (with the quicker release profile of this workflow)
+        run: |
+          docker build -f deploy/docker/canopyd.Dockerfile --build-context canopyjs=../Canopy.js -t canopy:ci \
+            --build-arg "RELEASE_LTO=$CARGO_PROFILE_RELEASE_LTO" \
+            --build-arg "RELEASE_CODEGEN_UNITS=$CARGO_PROFILE_RELEASE_CODEGEN_UNITS" .
       - name: Build the TypeScript auth image of the fallback overlay
         run: docker build -f deploy/docker/canopy-control.Dockerfile --build-context canopyjs=../Canopy.js -t canopy-control:ci .
       - name: Build the canopy-realtime sidecar image
@@ -715,10 +734,12 @@ jobs:
           check_ready sidecar-gateway 18081
           check_ready gateway 18082
           curl -fsS --max-time 2 http://127.0.0.1:19464/metrics
-      - name: Build the standalone executables
+      - name: Build the standalone executables around the static canopyd of the canopy image
         run: |
-          rustup toolchain install
-          cargo build --release --locked -p canopyd
+          mkdir -p target/release
+          docker create --name canopyd-binary canopy:ci
+          docker cp canopyd-binary:/usr/local/bin/canopyd target/release/canopyd
+          docker rm canopyd-binary
           bun deploy/binary/build.ts --target linux-x64 --require-gateway --out "$RUNNER_TEMP/binaries"
       - name: The executables run without node_modules
         working-directory: ${{ runner.temp }}

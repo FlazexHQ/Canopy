@@ -1,0 +1,23 @@
+name: Prune the Cargo build output before caching it
+description: >
+  Removes what the next run rebuilds anyway, so the cache holds only third party dependencies: the build output
+  of the workspace crates (every one is named canopy, as are their libraries, binaries and build scripts) and
+  incremental state. Run it as the last step that needs the build output, right before saving the cache.
+inputs:
+  directories:
+    description: The Cargo target directories to prune, separated by spaces; missing ones are skipped.
+    default: target fuzz/target
+runs:
+  using: composite
+  steps:
+    - name: Keep only the third party dependencies in the build output
+      shell: bash
+      env:
+        DIRECTORIES: ${{ inputs.directories }}
+      run: |
+        for directory in $DIRECTORIES; do
+          if [ -d "$directory" ]; then
+            find "$directory" \( -name incremental -o -name 'canopy*' -o -name 'libcanopy*' \) -prune -exec rm -rf {} +
+            du -sh "$directory"
+          fi
+        done
