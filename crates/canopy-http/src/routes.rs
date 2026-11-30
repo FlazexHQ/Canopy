@@ -743,6 +743,9 @@ pub fn read_body(
         Body::Bytes(bytes) if bytes.is_empty() => return Ok(None),
         Body::Bytes(bytes) => bytes,
     };
+    if bytes.len() as u64 > max_bytes {
+        return Err(too_large());
+    }
     let media_type = request.header("content-type").unwrap_or_default();
     let media_type = media_type.split(';').next().unwrap_or_default().trim().to_lowercase();
     if !accepted.contains(&media_type.as_str()) {

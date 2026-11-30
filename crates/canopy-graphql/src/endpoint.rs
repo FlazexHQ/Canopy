@@ -312,7 +312,10 @@ fn form_decode(text: &str) -> String {
     while index < bytes.len() {
         match bytes[index] {
             b'+' => out.push(b' '),
-            b'%' if index + 2 < bytes.len() => {
+            b'%' if bytes
+                .get(index + 1..index + 3)
+                .is_some_and(|hex| hex.iter().all(u8::is_ascii_hexdigit)) =>
+            {
                 let hex = std::str::from_utf8(&bytes[index + 1..index + 3])
                     .ok()
                     .and_then(|hex| u8::from_str_radix(hex, 16).ok());
@@ -348,8 +351,10 @@ fn params_of(pairs: &[(String, String)]) -> Result<Json, GraphqlError> {
     }
     for name in ["variables", "extensions"] {
         if let Some(text) = get(name) {
-            let value =
-                parse_json(text).map_err(|_| GraphqlError::coded("Internal error", "CANOPY_INTERNAL"))?;
+            let value = parse_json(text).map_err(|_| {
+                GraphqlError::coded(format!("{name} must contain valid JSON"), "CANOPY_INVALID_QUERY")
+                    .with_status(400)
+            })?;
             out.push((name.to_owned(), value));
         }
     }
@@ -418,11 +423,7 @@ impl Outcome {
 }
 
 const EVENT_STREAM: &str = "text/event-stream";
-const MULTIPART: &str = "multipart/mixed";
-
-/// The result processors GraphQL Yoga picks from for a result that is not a stream: server-sent events,
-/// multipart, then the regular JSON media types.
-const DEFAULT_PROCESSORS: &[&[&str]] = &[&[EVENT_STREAM], &[MULTIPART], &[GRAPHQL_RESPONSE, JSON]];
+const DEFAULT_PROCESSORS: &[&[&str]] = &[&[EVENT_STREAM], &[GRAPHQL_RESPONSE, JSON]];
 /// The processors of a subscription whose result is not a stream: it failed before its first event.
 const SUBSCRIPTION_PROCESSORS: &[&[&str]] = &[&[EVENT_STREAM], &[GRAPHQL_RESPONSE, JSON]];
 /// The only processor of a subscription's event stream.
@@ -453,7 +454,7 @@ fn negotiate_in(
 ) -> Result<&'static str, Vec<&'static str>> {
     let header = request.header("accept").unwrap_or_else(|| "*/*".to_owned());
     let compact: String = header.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
-    let mut types: Vec<String> = Vec::new();
+    let mut types = Vec::new();
     for accept in compact.split(',') {
         let mut parts = accept.split(';');
         let media = parts.next().unwrap_or("");
@@ -461,7 +462,12 @@ fn negotiate_in(
         if charset != "charset=utf-8" {
             continue;
         }
-        types.push(media.to_owned());
+        let quality = parts
+            .filter_map(|param| param.strip_prefix("q="))
+            .next()
+            .map_or(1.0, |q| q.parse::<f64>().unwrap_or(0.0));
+        let specificity = media.split('/').filter(|part| *part != "*").count();
+        types.push((media, quality, specificity));
     }
     types.reverse();
     let matches = |processor: &str, asked: &str| {
@@ -473,10 +479,15 @@ fn negotiate_in(
     let mut acceptable = Vec::new();
     let mut chosen = None;
     for processor in processors {
-        for asked in &types {
+        for &(asked, quality, specificity) in &types {
             for media in *processor {
                 acceptable.push(*media);
-                if matches(media, asked) {
+                if quality > 0.0
+                    && matches(media, asked)
+                    && !types.iter().any(|&(denied, q, specific)| {
+                        q == 0.0 && specific >= specificity && matches(media, denied)
+                    })
+                {
                     chosen = Some(*media);
                 }
             }
@@ -1169,6 +1180,9 @@ impl Graphql {
             Err(acceptable) => return Graphql::not_acceptable(request_id, &acceptable),
         };
         let mut headers = vec![("content-type".to_owned(), format!("{media}; charset=utf-8"))];
+        if request.method == "GET" {
+            headers.push(("cache-control".to_owned(), "no-store".to_owned()));
+        }
         let mut status = 200;
         let mut text = String::new();
         if batch {
@@ -1447,7 +1461,7 @@ mod tests {
         assert_eq!(negotiate(&accepting(Some("application/json; charset=latin1"))).ok(), None);
         assert_eq!(
             negotiate(&accepting(Some("text/html"))),
-            Err(vec!["text/event-stream", "multipart/mixed", GRAPHQL_RESPONSE, JSON])
+            Err(vec!["text/event-stream", GRAPHQL_RESPONSE, JSON])
         );
     }
 
@@ -1516,5 +1530,20 @@ mod tests {
             search_params("query=%7B+a+%7D&x=%zz&y"),
             [("query".into(), "{ a }".into()), ("x".into(), "%zz".into()), ("y".into(), String::new())]
         );
+        assert_eq!(form_decode("%+1"), "% 1");
+    }
+
+    #[test]
+    fn malformed_form_parameters_return_bad_request() {
+        for field in ["variables", "extensions"] {
+            let result = params_of(&[(field.to_owned(), "{".to_owned())]);
+            assert!(matches!(result, Err(error) if error.status == Some(400)));
+        }
+    }
+
+    #[test]
+    fn unsupported_and_rejected_media_are_not_negotiated() {
+        assert!(negotiate(&accepting(Some("multipart/mixed"))).is_err());
+        assert_eq!(negotiate(&accepting(Some("application/*, application/json;q=0"))), Ok(GRAPHQL_RESPONSE));
     }
 }

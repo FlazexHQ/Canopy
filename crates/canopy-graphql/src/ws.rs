@@ -58,7 +58,26 @@ impl Close {
     }
 
     fn new(code: u16, reason: impl Into<String>) -> Self {
-        Self { code, reason: reason.into() }
+        let mut reason = reason.into();
+        let mut end = reason.len().min(123);
+        while !reason.is_char_boundary(end) {
+            end -= 1;
+        }
+        reason.truncate(end);
+        Self { code, reason }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Close;
+
+    #[test]
+    fn close_reason_fits_in_a_control_frame_without_splitting_utf8() {
+        let prefix = "x".repeat(122);
+        let close = Close::new(4409, format!("{prefix}é"));
+        assert_eq!(close.code, 4409);
+        assert_eq!(close.reason, prefix);
     }
 }
 
