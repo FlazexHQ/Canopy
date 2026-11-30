@@ -67,7 +67,7 @@ CANOPY_ROLE=studio serves Studio alone.
 CANOPY_AUTH_ENGINE=rust serves /auth/v1 and /.well-known/jwks.json with built in auth on
 the all and control roles. The default engine is typescript.
 
---probe asks the gateway listening on PORT (8080 by default) on this host for /readyz and exits 0 when it
+--probe asks the gateway listening on HOST and PORT for /readyz and exits 0 when it
 answers 200, so a container without a shell can check its own readiness.
 ";
 
@@ -107,17 +107,30 @@ fn read_config() -> Result<(Option<String>, bool), String> {
 /// Asks the local gateway for `/readyz` over plain HTTP; true when it answers 200 within two seconds.
 fn probe() -> bool {
     use std::io::{Read as _, Write as _};
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs as _};
     let port = std::env::var("PORT").ok().and_then(|port| port.trim().parse::<u16>().ok()).unwrap_or(8080);
     let timeout = Some(std::time::Duration::from_secs(2));
-    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    let Ok(mut stream) = std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(2))
-    else {
+    let host = std::env::var("HOST").unwrap_or_else(|_| Ipv4Addr::LOCALHOST.to_string());
+    let Ok(addresses) = (host.trim(), port).to_socket_addrs() else {
+        return false;
+    };
+    let Some((mut stream, address)) = addresses.into_iter().find_map(|address| {
+        let ip = match address.ip() {
+            IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
+            IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
+            ip => ip,
+        };
+        let address = if ip == address.ip() { address } else { SocketAddr::new(ip, port) };
+        let stream =
+            std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(2)).ok()?;
+        Some((stream, address))
+    }) else {
         return false;
     };
     if stream.set_read_timeout(timeout).is_err() || stream.set_write_timeout(timeout).is_err() {
         return false;
     }
-    let request = format!("GET /readyz HTTP/1.1\r\nhost: 127.0.0.1:{port}\r\nconnection: close\r\n\r\n");
+    let request = format!("GET /readyz HTTP/1.1\r\nhost: {address}\r\nconnection: close\r\n\r\n");
     if stream.write_all(request.as_bytes()).is_err() {
         return false;
     }

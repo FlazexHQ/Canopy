@@ -317,13 +317,16 @@ async fn wire_driver_watches(
         match op {
             OperationType::Insert => {
                 source
-                    .insert_one(doc! { "_id": 10, "owner": "wire-reader", "rank": 1, "secret": "hidden" })
+                    .insert_one(doc! { "_id": 10, "owner": "wire-reader", "rank": 1, "label": "old", "secret": "hidden" })
                     .await
                     .expect("insert visible document");
             }
             OperationType::Update => {
                 source
-                    .update_one(key, doc! { "$set": { "rank": 2 } })
+                    .update_one(
+                        key,
+                        doc! { "$set": { "rank": 2, "secret": "new" }, "$unset": { "label": "" } },
+                    )
                     .await
                     .expect("update visible document");
             }
@@ -355,6 +358,11 @@ async fn wire_driver_watches(
         assert_eq!(event.document_key.expect("document key"), doc! { "_id": 10 });
         assert!(event.cluster_time.is_some());
         assert!(event.wall_time.is_some());
+        if event.operation_type == OperationType::Update {
+            let update = event.update_description.expect("update description");
+            assert_eq!(update.updated_fields, doc! { "rank": 2 });
+            assert_eq!(update.removed_fields, ["label"]);
+        }
         match rank {
             Some(rank) => {
                 let document = event.full_document.expect("a visible document");
@@ -384,7 +392,7 @@ async fn wire_driver_watches(
     assert!(cursor.get_array("firstBatch").expect("initial batch").is_empty());
     assert!(cursor.get_document("postBatchResumeToken").is_ok());
     let more = doc! { "getMore": id, "collection": "notes", "maxTimeMS": 300 };
-    let kill = doc! { "killCursors": "notes", "cursors": [id] };
+    let kill = doc! { "killCursors": "notes", "cursors": [id, 0_i64] };
     for attempt in [&more, &kill] {
         assert_code(
             service.database(db.name()).run_command(attempt.clone()).await.expect_err("foreign cursor"),
@@ -406,10 +414,9 @@ async fn wire_driver_watches(
     assert_eq!(event.get_str("operationType").expect("operation"), "delete");
     assert_eq!(event.get_document("documentKey").expect("document key"), &doc! { "_id": 1 });
     assert!(!event.contains_key("fullDocument"));
-    assert_eq!(
-        db.run_command(kill).await.expect("kill cursor").get_array("cursorsKilled").expect("killed"),
-        &[id.into()]
-    );
+    let killed = db.run_command(kill).await.expect("kill cursor");
+    assert_eq!(killed.get_array("cursorsKilled").expect("killed"), &[id.into()]);
+    assert_eq!(killed.get_array("cursorsNotFound").expect("missing cursor"), &[0_i64.into()]);
     assert_code(db.run_command(more).await.expect_err("killed cursor"), 43);
 
     for pipeline in [
@@ -2059,6 +2066,7 @@ async fn the_probe_reports_whether_the_local_gateway_is_ready() {
     let probe = |port: u16| {
         Command::new(GATEWAY)
             .arg("--probe")
+            .env_remove("HOST")
             .env("PORT", port.to_string())
             .status()
             .expect("the probe runs")
@@ -2079,6 +2087,40 @@ async fn the_probe_reports_whether_the_local_gateway_is_ready() {
     assert_eq!(ready, Some(0));
     assert_eq!(probe(closed), Some(1));
     drop(gateway);
+}
+
+#[test]
+fn the_probe_reaches_an_ipv6_listener() {
+    use std::io::{BufRead as _, Write as _};
+
+    let listener = std::net::TcpListener::bind("[::1]:0").expect("IPv6 loopback is available");
+    let address = listener.local_addr().expect("probe address");
+    let mut probe = Command::new(GATEWAY)
+        .arg("--probe")
+        .env("HOST", "::1")
+        .env("PORT", address.port().to_string())
+        .spawn()
+        .expect("the probe runs");
+    listener.set_nonblocking(true).expect("set nonblocking");
+    let end = std::time::Instant::now() + Duration::from_secs(2);
+    let mut socket = loop {
+        match listener.accept() {
+            Ok((socket, _)) => break socket,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < end =>
+            {
+                assert!(probe.try_wait().expect("probe status").is_none());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => panic!("probe connection failed: {error}"),
+        }
+    };
+    socket.set_read_timeout(Some(Duration::from_secs(2))).expect("read timeout");
+    let mut request = String::new();
+    std::io::BufReader::new(&mut socket).read_line(&mut request).expect("probe request");
+    assert_eq!(request, "GET /readyz HTTP/1.1\r\n");
+    socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n").expect("probe response");
+    assert!(probe.wait().expect("probe exit").success());
 }
 
 fn publishing_definition(body: &Json) -> canopy_policy::CollectionPolicies {
