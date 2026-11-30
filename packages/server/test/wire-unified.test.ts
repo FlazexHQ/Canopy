@@ -216,7 +216,7 @@ async function loadWatchSuites() {
   const names = (await readdir(directory)).filter((name) => name.endsWith(".json")).sort()
   const decisions = JSON.parse(
     await readFile(new URL("change-stream-cases.json", root), "utf8"),
-  ) as Record<string, { pass: string[]; refuse: WatchRefusal[] }>
+  ) as Record<string, { pass: string[]; refuse: WatchRefusal[]; skip?: string[] }>
   assert.deepEqual(Object.keys(decisions).sort(), names)
   return Promise.all(
     names.map(async (name) => {
@@ -225,7 +225,11 @@ async function loadWatchSuites() {
       const decision = decisions[name]
       assert.ok(decision)
       assert.deepEqual(
-        [...decision.pass, ...decision.refuse.map(({ description }) => description)].sort(),
+        [
+          ...decision.pass,
+          ...decision.refuse.map(({ description }) => description),
+          ...(decision.skip ?? []),
+        ].sort(),
         suite.tests.map(({ description }) => description).sort(),
         name,
       )
@@ -294,7 +298,13 @@ async function replayWatch(
               : wire.watch(pipeline, options)
         if (refusal?.probe === "watch") {
           await using denied = cursor
-          await expectWireCode(() => denied.tryNext(), refusal.code)
+          await expectWireCode(
+            () => denied.tryNext(),
+            refusal.code,
+            fixtureOptions["showExpandedEvents"] === true
+              ? "Unsupported change stream option 'showExpandedEvents'"
+              : undefined,
+          )
           return
         }
         assert.ok(op.saveResultAsEntity)
@@ -351,29 +361,20 @@ async function replayWatch(
     const observed = events.filter(
       ({ commandName }) => !ignored.client.ignoreCommandMonitoringEvents?.includes(commandName),
     )
-    if (fixture.expectEvents !== undefined) {
-      const [group] = fixture.expectEvents
-      assert.ok(group)
-      const names = group.events.map(
-        ({ commandStartedEvent }) =>
-          commandStartedEvent["commandName"] ?? Object.keys(commandStartedEvent["command"])[0],
-      )
-      const checked =
-        group.ignoreExtraEvents === true
-          ? observed.filter(({ commandName }) => names.includes(commandName))
-          : observed
-      checkEvents(checked, fixture, primary.databaseName)
-    }
+    checkEvents(observed, fixture, primary.databaseName)
     for (const cursor of watched.values()) assert.equal(await cursor.tryNext(), null)
   } finally {
     await Promise.all([...watched.values()].map((cursor) => cursor.close()))
   }
 }
 
-async function expectWireCode(run: () => Promise<unknown>, code: number) {
+async function expectWireCode(run: () => Promise<unknown>, code: number, message?: string) {
   await assert.rejects(
     run,
-    (error: unknown) => error instanceof MongoServerError && error.code === code,
+    (error: unknown) =>
+      error instanceof MongoServerError &&
+      error.code === code &&
+      (message === undefined || error.message === message),
   )
 }
 
@@ -581,7 +582,17 @@ run(
         const counts = { pass: 0, skipped: 0, incompatible: 0, refuse: new Map<number, number>() }
         for (const { name, suite, decision } of watchSuites) {
           for (const fixture of suite.tests) {
+            const explicitSkip = decision.skip?.includes(fixture.description) === true
+            if (explicitSkip)
+              assert.ok(
+                fixture.runOnRequirements?.every(
+                  ({ topologies }) =>
+                    topologies?.includes("single") && !topologies.includes("replicaset"),
+                ),
+                `Unexpected standalone skip: ${fixture.description}`,
+              )
             if (
+              explicitSkip ||
               !meets(versionArray, suite.runOnRequirements) ||
               !meets(versionArray, fixture.runOnRequirements)
             ) {

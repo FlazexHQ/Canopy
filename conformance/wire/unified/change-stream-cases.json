@@ -26,7 +26,8 @@
     ]
   },
   "change-streams-errors.json": {
-    "pass": [
+    "pass": [],
+    "skip": [
       "The watch helper must not throw a custom exception when executed against a single server topology, but instead depend on a server error"
     ],
     "refuse": [

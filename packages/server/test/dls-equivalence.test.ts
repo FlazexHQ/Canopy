@@ -156,6 +156,7 @@ suite("DLS is the same through REST, GraphQL, realtime and the MongoDB wire endp
     await mongo.connect()
     db = mongo.db(dbName)
     await db.createCollection("items", {
+      changeStreamPreAndPostImages: { enabled: true },
       validator: {
         $jsonSchema: {
           bsonType: "object",
