@@ -615,10 +615,22 @@ fn writable_input(builder: &mut Builder<'_>, model: &Model, op: Operation, suffi
             continue;
         }
         let name = field_name(field);
-        let gql = if field == "_id" { name } else { writable_name(&name, &reserved, &fields) };
+        let required = strict && spec.required && field != "_id";
+        let restricted_name = name == "_extra"
+            || (name == "_id" && field != "_id")
+            || INHERITED_INPUT_FIELDS.contains(&name.as_str())
+            || fields.iter().any(|existing| existing.name == name);
+        let gql = if restricted_name {
+            if !required {
+                continue;
+            }
+            writable_alias(&name, &reserved, &fields)
+        } else {
+            name
+        };
         map.fields.push((gql.clone(), field.clone()));
         let ty = Builder::input_type(&spec.shape);
-        let ty = if require && strict && spec.required && field != "_id" { ty.non_null() } else { ty };
+        let ty = if require && required { ty.non_null() } else { ty };
         fields.push(InputValue::new(&gql, ty));
     }
     if op == Operation::Insert && !fields.iter().any(|existing| existing.name == "_id") {
@@ -640,11 +652,8 @@ fn writable_input(builder: &mut Builder<'_>, model: &Model, op: Operation, suffi
     WritableInput { type_name, map, shape }
 }
 
-fn writable_name(name: &str, reserved: &HashSet<String>, fields: &[InputValue]) -> String {
+fn writable_alias(name: &str, reserved: &HashSet<String>, fields: &[InputValue]) -> String {
     let used = |name: &str| fields.iter().any(|field| field.name == name);
-    if !["_id", "_extra"].contains(&name) && !INHERITED_INPUT_FIELDS.contains(&name) && !used(name) {
-        return name.to_owned();
-    }
     let mut index = 2;
     loop {
         let candidate = format!("{name}_{index}");
