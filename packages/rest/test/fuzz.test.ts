@@ -6,6 +6,7 @@ import {
   canonicalString,
   decode,
   decodeClientMessage,
+  ErrorCode,
   parse,
   stringify,
 } from "@canopy/protocol"
@@ -188,6 +189,13 @@ suite("fuzzing the Data API over HTTP", () => {
         ...(body === undefined ? {} : { body }),
       }),
     )
+
+  it("answers 400 when a text filter omits its search string", async () => {
+    const query = new URLSearchParams({ filter: '{"$text":{}}' })
+    const response = await send("GET", `todos?${query}`)
+    expect(response.status).toBe(400)
+    expect(await response.json()).toMatchObject({ code: ErrorCode.InvalidQuery })
+  })
 
   it("never answers 500 to a hostile query string, and never shows a document DLS hides", async () => {
     const param = fc.constantFrom(

@@ -1687,6 +1687,22 @@ async fn an_unreachable_database_answers_503_from_the_route_and_never_data() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn find_refuses_a_text_filter_without_a_search_string() {
+    let Some(uri) = mongodb_uri() else { return };
+    let fixture = fixture();
+    let (port, _) = upstream().await;
+    let database = common::scratch_name("canopyd_text_filter_rs");
+    let gateway = Gateway::start(launcher(&fixture, &uri, &database, port, ""), Some("find")).await;
+    let request = common::get_as(&fixture, "service", "/rest/v1/todos?filter=%7B%22%24text%22%3A%7B%7D%7D");
+    let response = gateway.send(&request).await;
+    let body = String::from_utf8(response.body).expect("problem text");
+    assert_eq!(response.status, 400, "{body}");
+    let problem = canopy_protocol::json::parse_json(&body).expect("problem JSON");
+    assert_eq!(text(&problem, "code"), "CANOPY_INVALID_QUERY");
+    assert_eq!(text(&problem, "detail"), "$text requires a string $search");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn policies_sent_while_running_apply_to_the_next_find() {
     let Some(uri) = mongodb_uri() else {
         eprintln!("skipped: CANOPY_TEST_MONGODB_URI is not set, so there is no replica set to read from");

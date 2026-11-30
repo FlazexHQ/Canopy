@@ -177,6 +177,22 @@ function validateTopOperator(
       fail("$text is only allowed at the top level of a query")
     if (!isDocument(value)) fail("$text must be a document")
     validateLiteral(value, state, depth + 1, true)
+    if (typeof value["$search"] !== "string") fail("$text requires a string $search")
+    for (const [option, operand] of Object.entries(value)) {
+      switch (option) {
+        case "$search":
+          break
+        case "$language":
+          if (typeof operand !== "string") fail("$text $language must be a string")
+          break
+        case "$caseSensitive":
+        case "$diacriticSensitive":
+          if (typeof operand !== "boolean") fail(`$text ${option} must be a boolean`)
+          break
+        default:
+          fail(`Unknown $text option ${option}`)
+      }
+    }
     return
   }
   if (key === "$comment") {
