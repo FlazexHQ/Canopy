@@ -33,11 +33,16 @@ async fn command(session: &mut Session, command: Document) -> Document {
 
 async fn authenticated(path: &Arc<ReadPath>, subject: &str) -> Session {
     let expires = DateTime::now().timestamp_millis() / 1000 + 600;
-    authenticated_with(subject, expires, Arc::new(CursorStore::new(Arc::clone(path), 1))).await
+    authenticated_with(1, subject, expires, Arc::new(CursorStore::new(Arc::clone(path), 1))).await
 }
 
-async fn authenticated_with(subject: &str, expires: i64, cursors: Arc<CursorStore>) -> Session {
-    let mut session = Session::new(common::authenticator(), None, Ipv4Addr::LOCALHOST.into(), 1)
+async fn authenticated_with(
+    connection_id: i64,
+    subject: &str,
+    expires: i64,
+    cursors: Arc<CursorStore>,
+) -> Session {
+    let mut session = Session::new(common::authenticator(), None, Ipv4Addr::LOCALHOST.into(), connection_id)
         .with_shared_read_path(cursors);
     let jwt =
         if subject == "oidc-user" { common::token(expires) } else { common::token_for(subject, expires) };
@@ -124,9 +129,9 @@ async fn cursors_follow_the_principal_and_logical_session_across_connections() {
     let db = path.database().name();
     let cursors = Arc::new(CursorStore::new(Arc::clone(&path), 3));
     let expires = DateTime::now().timestamp_millis() / 1000 + 600;
-    let mut owner = authenticated_with("oidc-user", expires, Arc::clone(&cursors)).await;
-    let mut peer = authenticated_with("oidc-user", expires, Arc::clone(&cursors)).await;
-    let mut other = authenticated_with("other", expires, cursors).await;
+    let mut owner = authenticated_with(1, "oidc-user", expires, Arc::clone(&cursors)).await;
+    let mut peer = authenticated_with(2, "oidc-user", expires, Arc::clone(&cursors)).await;
+    let mut other = authenticated_with(3, "other", expires, cursors).await;
     let lsid = doc! { "id": Binary { subtype: BinarySubtype::Uuid, bytes: vec![1; 16] } };
     let different = doc! { "id": Binary { subtype: BinarySubtype::Uuid, bytes: vec![2; 16] } };
     let find = doc! { "find": "notes", "$db": db, "batchSize": 0, "lsid": &lsid };
@@ -138,9 +143,12 @@ async fn cursors_follow_the_principal_and_logical_session_across_connections() {
     denied(&command(&mut other, more.clone()).await, 43, "CursorNotFound");
     denied(&command(&mut other, kill.clone()).await, 43, "CursorNotFound");
     let mut wrong_session = more.clone();
-    wrong_session.insert("lsid", different);
+    wrong_session.insert("lsid", &different);
     denied(&command(&mut peer, wrong_session).await, 43, "CursorNotFound");
-    let mut no_session = kill.clone();
+    let mut wrong_session_kill = kill.clone();
+    wrong_session_kill.insert("lsid", different);
+    denied(&command(&mut peer, wrong_session_kill).await, 43, "CursorNotFound");
+    let mut no_session = more.clone();
     no_session.remove("lsid");
     denied(&command(&mut peer, no_session).await, 43, "CursorNotFound");
     drop(owner);
@@ -148,7 +156,10 @@ async fn cursors_follow_the_principal_and_logical_session_across_connections() {
     let (next, documents) = batch(&reply, "nextBatch");
     assert_eq!(next, id);
     assert_eq!(documents[0].as_document().unwrap().get_i32("_id").unwrap(), 1);
-    let reply = command(&mut peer, kill.clone()).await;
+    let mut driver_kill = kill;
+    driver_kill.remove("lsid");
+    denied(&command(&mut other, driver_kill.clone()).await, 43, "CursorNotFound");
+    let reply = command(&mut peer, driver_kill).await;
     assert_eq!(reply.get_array("cursorsKilled").unwrap(), &[Bson::Int64(id)]);
     denied(&command(&mut peer, more).await, 43, "CursorNotFound");
     let reply = command(&mut peer, find).await;

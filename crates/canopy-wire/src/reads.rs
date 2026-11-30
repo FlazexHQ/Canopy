@@ -60,6 +60,10 @@ impl Owner {
         }
         Ok(Self { principal: principal.clone(), lsid })
     }
+
+    fn allows_kill(&self, request: &Self) -> bool {
+        self.principal == request.principal && (request.lsid.is_none() || self.lsid == request.lsid)
+    }
 }
 
 struct Cursor {
@@ -495,15 +499,13 @@ impl Reads {
             if cursors
                 .reads
                 .get(&id)
-                .is_some_and(|cursor| cursor.collection == collection && cursor.owner == owner)
+                .is_some_and(|cursor| cursor.collection == collection && cursor.owner.allows_kill(&owner))
             {
                 cursors.reads.remove(&id);
                 killed.push(id);
-            } else if cursors
-                .watches
-                .get(&id)
-                .is_some_and(|cursor| cursor.watch.collection == collection && cursor.owner == owner)
-            {
+            } else if cursors.watches.get(&id).is_some_and(|cursor| {
+                cursor.watch.collection == collection && cursor.owner.allows_kill(&owner)
+            }) {
                 cursors.watches.remove(&id);
                 killed.push(id);
             } else {

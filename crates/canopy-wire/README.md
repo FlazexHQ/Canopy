@@ -40,9 +40,10 @@ for Zstandard. These codecs implement the MongoDB formats without native compres
 ## Reads
 
 `getMore` and `killCursors` accept a cursor from another connection on the same listener
-when the authenticated principal and logical session match. A cursor opened without a logical
-session must be accessed without one. Roles and verified claims must still match the cursor's
-original authorization context. The listener shares its cursor budget across connections.
+when the authenticated principal, roles and verified claims match the original authorization
+context. `getMore` requires the same logical session, including the absence of a session ID
+for a cursor opened without one. Drivers may omit `lsid` on `killCursors`. When supplied, it
+must match the cursor's logical session. The listener shares its cursor budget across connections.
 Embedded listeners can share a `CursorStore` with `Session::with_shared_read_path`.
 
 ## Writes
