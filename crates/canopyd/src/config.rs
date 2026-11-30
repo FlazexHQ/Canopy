@@ -95,5 +95,42 @@ pub(crate) fn resolve(json: Option<&str>) -> Result<GatewayConfig, String> {
         data_plane_routes: list("CANOPY_DATA_PLANE_ROUTES"),
         tracing: env("CANOPY_TRACING"),
     };
-    canopy_config::resolve(json, fallback)
+    let config = canopy_config::resolve(json, fallback)?;
+    if let Some(auth) = &config.auth
+        && auth.builtin_jwks_grace_ms.is_some()
+        && auth
+            .issuers
+            .iter()
+            .filter_map(|issuer| issuer.strip_suffix("/auth/v1"))
+            .any(|base| base.ends_with('/') && auth.audiences.iter().any(|audience| audience == base))
+    {
+        return Err("Remove the trailing slash from CANOPY_PUBLIC_URL and use the resulting built in auth issuer and audience".into());
+    }
+    Ok(config)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve;
+
+    #[test]
+    fn split_auth_requires_a_public_url_without_a_trailing_slash() {
+        let bad = r#"{"mongodb":{"uri":"mongodb://127.0.0.1:1/app"},"auth":{"builtinJwks":true,"issuer":"https://api.example.test/base//auth/v1","audience":"https://api.example.test/base/"}}"#;
+        assert!(
+            resolve(Some(bad))
+                .is_err_and(|message| message.contains("trailing slash from CANOPY_PUBLIC_URL"))
+        );
+
+        let good = bad.replace("/base/", "/base");
+        assert!(resolve(Some(&good)).is_ok());
+    }
+
+    #[test]
+    fn external_jwt_issuer_and_audience_are_preserved_exactly() -> Result<(), String> {
+        let json = r#"{"mongodb":{"uri":"mongodb://127.0.0.1:1/app"},"auth":{"jwksUrl":"https://api.example.test/jwks","issuer":"https://api.example.test/base//auth/v1","audience":"https://api.example.test/base/"}}"#;
+        let auth = resolve(Some(json))?.auth.ok_or("Expected JWT verification settings")?;
+        assert_eq!(auth.issuers, ["https://api.example.test/base//auth/v1"]);
+        assert_eq!(auth.audiences, ["https://api.example.test/base/"]);
+        Ok(())
+    }
 }
