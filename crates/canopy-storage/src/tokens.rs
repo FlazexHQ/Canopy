@@ -3,6 +3,7 @@
 
 use base64ct::{Base64UrlUnpadded, Encoding as _};
 use canopy_protocol::json::{Json, js_number_string, parse_json, write_json_string};
+use canopy_protocol::{CanopyError, ErrorCode};
 use ring::{hkdf, hmac, rand};
 
 /// What a signed URL grants: reading one path of one bucket until it expires.
@@ -32,22 +33,28 @@ impl hkdf::KeyType for KeyLength {
 impl UrlSigner {
     /// A signer whose key is derived from the master key with HKDF SHA-256 (salt `canopy`, info `canopy storage
     /// signed urls`). Without a master key the signer makes its own random key, accepted by this process only.
-    pub fn new(master_key: Option<&str>) -> UrlSigner {
+    pub fn new(master_key: Option<&str>) -> Result<UrlSigner, CanopyError> {
+        Self::with_random(master_key, |key| rand::SecureRandom::fill(&rand::SystemRandom::new(), key))
+    }
+
+    fn with_random(
+        master_key: Option<&str>,
+        random: impl FnOnce(&mut [u8]) -> Result<(), ring::error::Unspecified>,
+    ) -> Result<UrlSigner, CanopyError> {
         let mut key = [0u8; 32];
+        let failed = |_| CanopyError::new(ErrorCode::Internal, "Could not generate a signed URL key");
         match master_key {
             Some(master) => {
                 let salt = hkdf::Salt::new(hkdf::HKDF_SHA256, b"canopy");
                 let info: [&[u8]; 1] = [b"canopy storage signed urls"];
                 let prk = salt.extract(master.as_bytes());
-                if let Ok(derived) = prk.expand(&info, KeyLength) {
-                    let _ = derived.fill(&mut key);
-                }
+                prk.expand(&info, KeyLength).map_err(failed)?.fill(&mut key).map_err(failed)?;
             }
             None => {
-                let _ = rand::SecureRandom::fill(&rand::SystemRandom::new(), &mut key);
+                random(&mut key).map_err(failed)?;
             }
         }
-        UrlSigner { key: hmac::Key::new(hmac::HMAC_SHA256, &key) }
+        Ok(UrlSigner { key: hmac::Key::new(hmac::HMAC_SHA256, &key) })
     }
 
     /// The token of a grant.
@@ -91,6 +98,17 @@ impl UrlSigner {
 
     fn mac(&self, payload: &str) -> String {
         Base64UrlUnpadded::encode_string(hmac::sign(&self.key, payload.as_bytes()).as_ref())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signer_creation_fails_when_randomness_is_unavailable() {
+        let result = UrlSigner::with_random(None, |_| Err(ring::error::Unspecified));
+        assert!(matches!(result, Err(error) if error.code() == ErrorCode::Internal));
     }
 }
 

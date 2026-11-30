@@ -102,7 +102,7 @@ async fn build(
             max_dimension: number(get(fixture, "images"), "maxDimension") as u32,
             max_source_size: number(get(fixture, "images"), "maxSourceSize") as u64,
         }),
-        signer: UrlSigner::new(Some(common::text(fixture, "signingMasterKey"))),
+        signer: UrlSigner::new(Some(common::text(fixture, "signingMasterKey"))).expect("a signed URL key"),
         part_size: number(fixture, "partSize") as u64,
         max_upload_size,
         upload_ttl_ms,

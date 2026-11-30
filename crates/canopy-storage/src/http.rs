@@ -327,15 +327,14 @@ fn file_response(
     }
     let status = if range.is_none() { 200 } else { 206 };
     let head = request.method.eq_ignore_ascii_case("HEAD");
-    if request.header("if-none-match").as_deref() == Some(etag.as_str()) || head {
-        drop(body);
-        if !head {
-            return StorageAnswer::Response(Response {
-                status: 304,
-                headers: vec![("etag".to_owned(), etag)],
-                body: Vec::new(),
-            });
-        }
+    if request.header("if-none-match").as_deref() == Some(etag.as_str()) {
+        return StorageAnswer::Response(Response {
+            status: 304,
+            headers: vec![("etag".to_owned(), etag)],
+            body: Vec::new(),
+        });
+    }
+    if head {
         return StorageAnswer::Response(Response { status, headers, body: Vec::new() });
     }
     StorageAnswer::File { status, headers, body }
@@ -698,5 +697,18 @@ mod tests {
         assert_eq!(json_to_bson(&Json::Number(3.0)), Bson::Int32(3));
         assert_eq!(json_to_bson(&Json::Number(3.5)), Bson::Double(3.5));
         assert_eq!(json_to_bson(&Json::Number(4_294_967_296.0)), Bson::Double(4_294_967_296.0));
+    }
+    #[test]
+    fn a_matching_etag_returns_not_modified_for_get_and_head() {
+        for method in ["GET", "HEAD"] {
+            let request = Request::new(method, "/storage/v1/object/docs/a")
+                .with_header("if-none-match", "\"etag\"");
+            let mut object = Document::new();
+            object.insert("etag", Value::String("etag".to_owned()));
+            let opened = OpenedObject { object, body: Box::pin(futures_util::stream::empty()), range: None };
+            let answer = file_response(&request, opened, "private", None);
+            assert!(matches!(answer, StorageAnswer::Response(response)
+                if response.status == 304 && response.body.is_empty()));
+        }
     }
 }

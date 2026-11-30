@@ -281,7 +281,8 @@ impl StorageRoute {
                     max_dimension: settings.images.max_dimension,
                     max_source_size: settings.images.max_source_size,
                 }),
-                signer: UrlSigner::new(settings.signing_master_key.as_deref()),
+                signer: UrlSigner::new(settings.signing_master_key.as_deref())
+                    .map_err(|error| error.message().to_owned())?,
                 part_size: settings.part_size,
                 max_upload_size: settings.max_upload_size,
                 upload_ttl_ms: settings.upload_ttl_ms,
