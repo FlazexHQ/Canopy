@@ -55,6 +55,34 @@ fn object_url_refuses_a_prefix_that_would_change_the_key() {
     assert!(matches!(backend.object_url("file", &[]), Err(error) if error.code() == ErrorCode::InvalidQuery));
 }
 
+#[tokio::test]
+async fn storage_rejects_upload_settings_that_exceed_the_s3_part_count() {
+    use std::sync::Arc;
+
+    use canopy_data::Policies;
+    use canopy_mongo::mongodb::Client;
+    use canopy_policy::{PolicyEngine, create_policy_set};
+    use canopy_storage::storage::{Storage, StorageOptions};
+    use canopy_storage::tokens::UrlSigner;
+
+    let client = Client::with_uri_str("mongodb://127.0.0.1:1/").await.unwrap();
+    let (part_size, _, upload_ttl_ms, max_signed_url_seconds) = Storage::default_limits();
+    let options = StorageOptions {
+        client,
+        meta_database: "canopy_test".to_owned(),
+        policies: Policies::new(PolicyEngine::new(create_policy_set(Vec::new(), Vec::new()).unwrap())),
+        backend: Arc::new(S3Backend::new(options(None)).unwrap()),
+        buckets: Default::default(),
+        images: None,
+        signer: UrlSigner::new(Some("test master key")).unwrap(),
+        part_size,
+        max_upload_size: part_size * 10_000 + 1,
+        upload_ttl_ms,
+        max_signed_url_seconds,
+    };
+    assert!(matches!(Storage::new(options), Err(error) if error.code() == ErrorCode::InvalidQuery));
+}
+
 fn sign(
     method: &str,
     url: &str,

@@ -250,13 +250,20 @@ pub struct Storage {
 }
 
 impl Storage {
-    /// Creates the storage. Fails when the part size is below 5 MiB.
+    /// Creates the storage and checks its multipart settings against the backend's limits.
     pub fn new(options: StorageOptions) -> Result<Storage, CanopyError> {
         if options.part_size < 5 * MIB {
             return Err(CanopyError::new(
                 ErrorCode::Internal,
                 "The part size of resumable uploads must be at least 5 MiB",
             ));
+        }
+        if let Some(limit) = options.backend.max_multipart_parts()
+            && options.max_upload_size.div_ceil(options.part_size) > limit
+        {
+            return Err(CanopyError::invalid_query(format!(
+                "The maximum resumable upload exceeds the backend limit of {limit} parts"
+            )));
         }
         let meta = options.client.database(&options.meta_database);
         Ok(Storage {

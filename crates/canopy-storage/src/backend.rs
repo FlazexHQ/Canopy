@@ -36,6 +36,11 @@ pub trait StorageBackend: Send + Sync {
     /// A name for logs and the admin API: `local`, `r2` or `s3`.
     fn kind(&self) -> &str;
 
+    /// The largest number of parts in a resumable upload, when the backend limits it.
+    fn max_multipart_parts(&self) -> Option<u64> {
+        None
+    }
+
     /// Stores the whole content of a key.
     fn put<'a>(
         &'a self,

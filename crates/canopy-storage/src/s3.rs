@@ -238,6 +238,10 @@ fn valid_virtual_bucket(bucket: &str) -> bool {
 }
 
 impl StorageBackend for S3Backend {
+    fn max_multipart_parts(&self) -> Option<u64> {
+        Some(10_000)
+    }
+
     fn kind(&self) -> &str {
         self.options.kind.as_deref().unwrap_or("s3")
     }
