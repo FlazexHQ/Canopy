@@ -215,3 +215,29 @@ it.each([
     vi.unstubAllEnvs()
   }
 })
+
+it("requires the persisted operations file only when the gateway owns GraphQL", async () => {
+  const child = Object.assign(new EventEmitter(), {
+    stdin: new PassThrough(),
+    stdout: new PassThrough(),
+  })
+  vi.stubEnv("CANOPYD_BIN", "fixture-gateway")
+  vi.stubEnv("CANOPY_DATA_PLANE_ROUTES", " graphql ")
+  const config = resolved({
+    graphql: { persisted: { file: "missing-persisted-operations.json" } },
+  })
+  try {
+    await expect(startGateway(config, silentLogger)).rejects.toThrow("cannot be read as JSON")
+    spawn.mockReturnValueOnce(child)
+    const gateway = await startGateway(config, silentLogger, { dataPlaneRoutes: [] })
+    const document = JSON.parse(String(child.stdin.read()))
+    expect(document.dataPlane).toEqual({ routes: [] })
+    expect(document.graphql).not.toHaveProperty("persisted")
+    child.emit("exit", 0)
+    await expect(gateway.exited).resolves.toBe(0)
+  } finally {
+    child.stdin.destroy()
+    child.stdout.destroy()
+    vi.unstubAllEnvs()
+  }
+})

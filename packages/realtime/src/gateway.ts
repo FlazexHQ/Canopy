@@ -389,7 +389,12 @@ export async function startGateway(
   if (binary === undefined) throw new TypeError(missingGatewayMessage(hostTarget()))
   const source = "dir" in config.policies ? directoryPolicies(config.policies.dir) : undefined
   const initial = source === undefined ? undefined : storedPolicies(await source.load())
-  const persisted = config.graphql === false ? undefined : config.graphql.persisted
+  const routes = overrides.dataPlaneRoutes ??
+    process.env["CANOPY_DATA_PLANE_ROUTES"]?.split(",").map((route) => route.trim()) ?? ["all"]
+  const persisted =
+    config.graphql !== false && (routes.includes("all") || routes.includes("graphql"))
+      ? config.graphql.persisted
+      : undefined
   const graphqlPersisted =
     overrides.graphqlPersisted ??
     (persisted === undefined ? undefined : await readPersistedGraphqlOperations(persisted))
