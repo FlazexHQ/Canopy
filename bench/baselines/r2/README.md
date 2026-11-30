@@ -708,6 +708,87 @@ The 1.2x matching gate now passes for all six filters on all three hosts in ever
 
 The client module is 81,835 Brotli bytes, 85 bytes under the 81,920 byte gate. Headroom is narrow: the next client module change will hit the gate. With this round, every R2 speed gate in plan 005 §7 is met (size, startup, matching, update), except Hermes which the maintainer accepted as a known gap.
 
+## Quiet machine confirmation (2026-11-30)
+
+Azure Central India, `Standard_D4s_v3` with 4 vCPUs and 16 GiB provisioned RAM.
+The x64 guest reported Intel Xeon Platinum 8272CL at 2.60 GHz, Ubuntu 24.04.5 LTS and kernel
+`6.8.0-1074-azure`. Ten second samples averaged 96.50% idle before the Bun and Node runs,
+98.75% idle before the Chromium run and 99.00% idle after startup. CPU steal was 0.00%
+in all three samples. Tool versions were Bun 1.4.4, Node 26.13.1 via fnm, Chromium 156.0.8078.4
+via Playwright 1.64.1, Rust and Cargo 1.100.0, Binaryen 133, wasm-bindgen 0.2.130 and MongoDB 8.0.34.
+
+Canopy was at `d8cbe428` and Canopy.js was at `ce09f7e`. The startup TypeScript app used
+Canopy.js `a3e4a12`, the revision used for the [frozen engine reference](./reference/README.md).
+The locally rebuilt and vendored client Wasm files had the same SHA-256 digest.
+The startup server ran release `canopyd` via `bun run dev --port 3000` against the local
+replica set on port 37801.
+
+The VM booted the Azure LTS 6.8 kernel for MongoDB compatibility. The archived Canopy checkout
+needed local Git metadata for the frozen install's hook. The first Chromium engine launch
+stopped before timing because Studio could not resolve `esbuild`. A symlink to the locked
+0.28.2 copy in the workspace install resolved it. The successful launch completed all five
+rounds. The completed Bun and Node measurements were retained.
+
+Engine entries show the median and the minimum to maximum over five rounds.
+Ratios use paired measurements. The warm matching limit is 1.2x in every round.
+The single and chained update limits are 3x and strictly under 50 µs in every round.
+The startup comparison uses two interleaved pairs of 50 runs under default CSP and one
+pair of 50 under strict CSP. The first snapshot median may grow by at most 5% in each pair.
+
+### Warm matching (ns per document)
+
+| Scenario                | Bun TypeScript            | Bun Wasm (ratio)                                 | Node 26 TypeScript        | Node 26 Wasm (ratio)                             | Chromium 4x TypeScript       | Chromium 4x Wasm (ratio)                         | Gate verdict |
+| ----------------------- | ------------------------- | ------------------------------------------------ | ------------------------- | ------------------------------------------------ | ---------------------------- | ------------------------------------------------ | ------------ |
+| Equality (DLS owner)    | 88.14 [43.28 to 93.15]    | 27.45 [27.31 to 39.04] (0.31 [0.29 to 0.90]x)    | 98.70 [49.33 to 99.06]    | 35.93 [33.03 to 38.07] (0.38 [0.34 to 0.73]x)    | 220.00 [150.00 to 240.00]    | 120.00 [100.00 to 160.00] (0.67 [0.54 to 0.75]x) | Pass         |
+| Range and `$in`         | 474.18 [334.69 to 481.84] | 203.97 [202.58 to 211.51] (0.43 [0.42 to 0.61]x) | 541.44 [493.82 to 545.79] | 190.97 [189.11 to 193.04] (0.35 [0.35 to 0.39]x) | 1520.00 [1430.00 to 1590.00] | 800.00 [480.00 to 860.00] (0.52 [0.32 to 0.56]x) | Pass         |
+| `$or` of three branches | 428.22 [343.24 to 436.20] | 133.18 [132.60 to 133.81] (0.31 [0.31 to 0.39]x) | 422.78 [420.00 to 423.85] | 148.24 [147.90 to 149.24] (0.35 [0.35 to 0.35]x) | 1550.00 [1520.00 to 1580.00] | 620.00 [570.00 to 630.00] (0.39 [0.37 to 0.41]x) | Pass         |
+| Dotted path             | 216.15 [184.00 to 226.11] | 116.07 [114.81 to 116.70] (0.53 [0.51 to 0.63]x) | 221.75 [218.76 to 223.79] | 117.49 [115.99 to 119.42] (0.53 [0.53 to 0.54]x) | 780.00 [200.00 to 880.00]    | 480.00 [120.00 to 490.00] (0.60 [0.56 to 0.62]x) | Pass         |
+| `$elemMatch`            | 359.82 [307.97 to 366.54] | 171.49 [168.52 to 172.56] (0.48 [0.47 to 0.55]x) | 338.94 [335.93 to 340.76] | 175.13 [172.86 to 175.76] (0.52 [0.51 to 0.52]x) | 1270.00 [1020.00 to 1350.00] | 720.00 [480.00 to 840.00] (0.57 [0.47 to 0.62]x) | Pass         |
+| DLS and user filter     | 99.05 [98.78 to 109.71]   | 53.31 [52.92 to 53.35] (0.53 [0.49 to 0.54]x)    | 111.36 [110.88 to 113.80] | 64.86 [64.67 to 66.08] (0.58 [0.57 to 0.59]x)    | 400.00 [370.00 to 420.00]    | 210.00 [70.00 to 220.00] (0.50 [0.18 to 0.59]x)  | Pass         |
+
+### Cold matching (ns per document)
+
+| Scenario                | Bun TypeScript            | Bun Wasm (ratio)                                       | Node 26 TypeScript        | Node 26 Wasm (ratio)                                   | Chromium 4x TypeScript       | Chromium 4x Wasm (ratio)                                  | Gate verdict |
+| ----------------------- | ------------------------- | ------------------------------------------------------ | ------------------------- | ------------------------------------------------------ | ---------------------------- | --------------------------------------------------------- | ------------ |
+| Equality (DLS owner)    | 107.35 [79.73 to 109.30]  | 3322.13 [3221.34 to 3338.82] (30.96 [30.39 to 40.40]x) | 126.86 [80.81 to 140.09]  | 3562.30 [3530.57 to 3586.75] (27.84 [25.20 to 44.38]x) | 310.00 [240.00 to 350.00]    | 14500.00 [13310.00 to 15950.00] (45.94 [42.66 to 61.35]x) | Ungated      |
+| Range and `$in`         | 481.11 [342.77 to 482.45] | 3823.51 [3798.22 to 3906.96] (8.02 [7.89 to 11.10]x)   | 599.83 [577.29 to 623.17] | 4077.13 [4063.66 to 4100.70] (6.77 [6.54 to 7.10]x)    | 1690.00 [1630.00 to 1780.00] | 16930.00 [14560.00 to 17720.00] (9.78 [8.93 to 10.24]x)   | Ungated      |
+| `$or` of three branches | 446.01 [357.36 to 468.56] | 3936.30 [3852.34 to 3960.21] (8.78 [8.40 to 10.78]x)   | 459.47 [456.25 to 463.78] | 4165.21 [4164.72 to 4200.10] (9.08 [8.98 to 9.13]x)    | 1630.00 [1170.00 to 1660.00] | 17020.00 [15250.00 to 18200.00] (10.44 [9.65 to 15.15]x)  | Ungated      |
+| Dotted path             | 225.88 [194.83 to 227.83] | 3814.70 [3793.75 to 3847.10] (16.99 [16.83 to 19.47]x) | 271.08 [252.81 to 278.37] | 4027.65 [3986.14 to 4043.81] (14.70 [14.42 to 16.00]x) | 900.00 [210.00 to 940.00]    | 16970.00 [16240.00 to 17580.00] (18.86 [18.16 to 77.33]x) | Ungated      |
+| `$elemMatch`            | 384.35 [354.51 to 392.40] | 3835.64 [3790.40 to 3911.10] (9.97 [9.78 to 10.69]x)   | 360.66 [357.79 to 364.97] | 4087.88 [4076.43 to 4095.50] (11.31 [11.22 to 11.43]x) | 1340.00 [1310.00 to 1380.00] | 17130.00 [16580.00 to 17860.00] (12.82 [12.66 to 12.98]x) | Ungated      |
+| DLS and user filter     | 122.39 [121.15 to 129.35] | 3385.24 [3344.05 to 3411.43] (27.66 [25.85 to 28.13]x) | 153.16 [148.59 to 154.71] | 3616.41 [3604.87 to 3640.90] (23.61 [23.38 to 24.26]x) | 500.00 [480.00 to 530.00]    | 15050.00 [14150.00 to 15660.00] (30.94 [27.75 to 31.35]x) | Ungated      |
+
+### Optimistic update (µs per operation)
+
+| Scenario | Bun TypeScript      | Bun Wasm (ratio)                           | Node 26 TypeScript  | Node 26 Wasm (ratio)                        | Chromium 4x TypeScript | Chromium 4x Wasm (ratio)                      | Gate verdict |
+| -------- | ------------------- | ------------------------------------------ | ------------------- | ------------------------------------------- | ---------------------- | --------------------------------------------- | ------------ |
+| Single   | 1.59 [1.59 to 5.46] | 3.51 [3.45 to 7.75] (2.18 [1.42 to 2.21]x) | 2.18 [2.17 to 3.58] | 4.14 [4.04 to 5.49] (1.86 [1.51 to 1.91]x)  | 10.50 [10.00 to 11.50] | 21.25 [20.00 to 22.75] (1.98 [1.90 to 2.12]x) | Pass         |
+| Chained  | 1.57 [1.56 to 4.23] | 3.42 [3.35 to 6.18] (2.15 [1.46 to 2.18]x) | 2.19 [2.18 to 2.74] | 4.06 [4.02 to 4.45] (1.84 [1.56 to 1.86]x)  | 9.00 [8.50 to 10.00]   | 18.25 [17.75 to 18.50] (1.97 [1.85 to 2.15]x) | Pass         |
+| Fresh    | 1.64 [1.63 to 1.73] | 7.77 [7.63 to 8.36] (4.76 [4.66 to 4.83]x) | 2.23 [2.22 to 2.70] | 9.32 [9.12 to 10.08] (4.16 [3.73 to 4.18]x) | 8.00 [7.75 to 8.50]    | 42.75 [42.25 to 43.25] (5.37 [5.00 to 5.45]x) | Ungated      |
+
+### First live query at 4x Chromium CPU slowdown
+
+| Build and configuration | Evaluation median / p95 (ms) | First snapshot median / p95 (ms) | First ready median / p95 (ms) | Delay median / p95 (ms) | Wasm requests per run | Snapshot gate |
+| ----------------------- | ---------------------------- | -------------------------------- | ----------------------------- | ----------------------- | --------------------- | ------------- |
+| TypeScript, Round 1     | 22.40 / 26.50                | 132.50 / 143.60                  | 132.50 / 143.60               | 0.00 / 0.00             | 0                     | Baseline      |
+| Rust core, Round 1      | 10.80 / 20.90                | 131.40 / 142.20                  | 210.20 / 220.80               | 77.45 / 86.20           | 2                     | Pass (-0.83%) |
+| TypeScript, Round 2     | 22.40 / 27.80                | 130.45 / 138.90                  | 130.45 / 138.90               | 0.00 / 0.00             | 0                     | Baseline      |
+| Rust core, Round 2      | 11.15 / 21.10                | 137.55 / 146.70                  | 218.70 / 240.10               | 80.90 / 98.40           | 2                     | Fail (+5.44%) |
+| TypeScript, Strict CSP  | 23.30 / 28.10                | 134.15 / 146.80                  | 134.15 / 146.80               | 0.00 / 0.00             | 0                     | Baseline      |
+| Rust core, Strict CSP   | 10.90 / 21.70                | 132.70 / 143.20                  | 311.90 / 338.00               | 177.95 / 213.00         | 2                     | Pass (-1.08%) |
+
+The worst warm matching ratio was 0.90x. The worst gated update ratio was 2.21x and the
+slowest gated update was 22.75 µs. Both gates pass. Cold matching and fresh updates are
+diagnostic measurements.
+
+Streaming compile and instantiate of the client module passed at 13.20 ms median and
+14.90 ms p95 across 50 Chromium runs at 4x CPU slowdown, against the 30 ms limit.
+The client module was 78,049 Brotli bytes. Eager app JavaScript was 23,654 Brotli bytes
+for TypeScript and 21,880 bytes for Rust.
+
+The overall first snapshot gate fails on this VM. The second default CSP pair measured
+137.55 ms against 130.45 ms for TypeScript, or 5.44% slower. The first default CSP pair and
+the strict CSP pair passed. The strict CSP runner counted two Wasm fetches per Rust page.
+
 ## Client JavaScript translation experiments
 
 All variants used the same split client module and Binaryen 133. Client Wasm measured 81,583
