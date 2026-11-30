@@ -28,7 +28,7 @@ use canopy_mongo::mongodb::options::{
 };
 use canopy_mongo::mongodb::{Client, ClientSession, Database, Namespace};
 use canopy_mongo::to_bson;
-use canopy_policy::{Compiled, Operation, PolicyEngine, RequestContext, Role};
+use canopy_policy::{Compiled, Operation, PolicyEngine, RequestContext, Role, uses_now};
 use canopy_protocol::bson::encode_document;
 use canopy_protocol::ejson::canonical_string;
 use canopy_protocol::{CanopyError, Document, ErrorCode, Value};
@@ -273,6 +273,8 @@ impl WritePath {
         validate_mutation_id(mutation_id)?;
         let engine = self.policies.current();
         let context = &caller.context;
+        let withhold_replay_image = selection.is_some_and(|selection| selection.before || selection.after)
+            && time_dependent_read(&engine, request.collection(), context);
         let mut plan = match selection {
             Some(selection) => selected::plan(
                 &self.query_limits,
@@ -301,11 +303,18 @@ impl WritePath {
             && let Some((mut outcomes, _)) =
                 before_deadline(deadline, self.replay(id, caller, &key)).await??
         {
-            return outcomes.pop().ok_or_else(internal);
+            let mut outcome = outcomes.pop().ok_or_else(internal)?;
+            if withhold_replay_image {
+                outcome.documents = None;
+            }
+            return Ok(outcome);
         }
         let (mut outcomes, ct, replayed) =
             self.transact_deferred(caller, &key, &[plan], mutation_id, false, false, &[], deadline).await?;
-        let outcome = outcomes.pop().ok_or_else(internal)?;
+        let mut outcome = outcomes.pop().ok_or_else(internal)?;
+        if replayed && withhold_replay_image {
+            outcome.documents = None;
+        }
         if !replayed {
             self.report(caller, request, &outcome, ct, mutation_id);
         }
@@ -1294,6 +1303,19 @@ fn write_timeout() -> CanopyError {
     CanopyError::new(ErrorCode::Timeout, "The write exceeded maxTimeMS")
 }
 
+fn time_dependent_read(engine: &PolicyEngine, collection: &str, context: &RequestContext) -> bool {
+    !context.is_service()
+        && engine.collection(collection).is_some_and(|definition| {
+            definition.policies.iter().any(|policy| {
+                policy.ops.contains(&Operation::Read)
+                    && policy.roles.iter().any(|role| role == Role::PUBLIC || context.roles.contains(role))
+                    && policy.using.as_ref().is_some_and(|clause| {
+                        clause.iter().any(|(key, value)| key == "$now" || uses_now(value))
+                    })
+            })
+        })
+}
+
 async fn before_deadline<T>(
     deadline: Option<Instant>,
     future: impl Future<Output = T>,
@@ -1611,5 +1633,43 @@ fn write_error(error: &DriverError, service: bool) -> CanopyError {
             }
         }
         _ => from_driver_error(error, service),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use canopy_policy::{CollectionPolicies, PolicyDefinition, PolicyKind, create_policy_set};
+
+    #[test]
+    fn time_dependent_read_grants_require_current_authorization() -> Result<(), CanopyError> {
+        let mut notes = CollectionPolicies::new("notes");
+        notes.exposed = true;
+        let mut now = Document::new();
+        now.insert("$now", Value::Document(Document::new()));
+        let mut future = Document::new();
+        future.insert("$gt", Value::Document(now));
+        let mut clause = Document::new();
+        clause.insert("visibleUntil", Value::Document(future));
+        notes.policies.push(PolicyDefinition {
+            name: "active notes".to_owned(),
+            kind: PolicyKind::Permissive,
+            ops: vec![Operation::Read],
+            roles: vec![Role::AUTHENTICATED.to_owned()],
+            using: Some(clause),
+            check: None,
+        });
+        let engine = PolicyEngine::new(create_policy_set(vec![notes], Vec::new())?);
+        let context = RequestContext {
+            roles: [Role::AUTHENTICATED].into_iter().collect(),
+            claims: None,
+            ctx: None,
+            now: 0,
+        };
+        assert!(time_dependent_read(&engine, "notes", &context));
+        assert!(!time_dependent_read(&engine, "other", &context));
+        let service = RequestContext { roles: [Role::SERVICE].into_iter().collect(), ..context };
+        assert!(!time_dependent_read(&engine, "notes", &service));
+        Ok(())
     }
 }

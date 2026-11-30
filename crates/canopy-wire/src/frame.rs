@@ -308,11 +308,11 @@ impl<'a> Bytes<'a> {
         std::str::from_utf8(&bytes[..end]).ok()
     }
 
-    fn document(&mut self) -> Result<Document, ParseFailure> {
+    fn document(&mut self, max_bytes: usize) -> Result<Document, ParseFailure> {
         let size = self.0.first_chunk::<4>().copied().map(i32::from_le_bytes).ok_or_else(overflow)?;
         let size = usize::try_from(size)
             .ok()
-            .filter(|size| (5..=MAX_BSON_BYTES).contains(size))
+            .filter(|size| (5..=max_bytes).contains(size))
             .ok_or_else(invalid_bson)?;
         let bytes = self.take(size).ok_or_else(overflow)?;
         let raw = RawDocument::from_bytes(bytes).map_err(|_| invalid_bson())?;
@@ -362,7 +362,7 @@ fn parse_sections(mut bytes: Bytes<'_>) -> Result<Document, ParseFailure> {
     while let Some((&kind, rest)) = bytes.0.split_first() {
         bytes = Bytes(rest);
         match kind {
-            0 if body.is_none() => body = Some(bytes.document()?),
+            0 if body.is_none() => body = Some(bytes.document(usize::MAX)?),
             0 => {
                 return Err(ParseFailure::reply(40430, "Location40430", "Multiple body sections in message"));
             }
@@ -383,7 +383,7 @@ fn parse_sections(mut bytes: Bytes<'_>) -> Result<Document, ParseFailure> {
                 }
                 let mut documents = Vec::new();
                 while !sequence.0.is_empty() {
-                    documents.push(Bson::Document(sequence.document()?));
+                    documents.push(Bson::Document(sequence.document(MAX_BSON_BYTES)?));
                 }
                 sequences.push((name, documents));
             }
@@ -450,7 +450,7 @@ fn parse_query(mut bytes: Bytes<'_>) -> Result<Document, ParseFailure> {
     if !matches!(flags, 0 | 4) || namespace != "admin.$cmd" || skip != 0 || !matches!(limit, -1 | 1) {
         return Err(malformed());
     }
-    let command = bytes.document()?;
+    let command = bytes.document(usize::MAX)?;
     if !bytes.0.is_empty() {
         return Err(malformed());
     }
