@@ -690,17 +690,15 @@ impl Graphql {
     async fn schema_of(&self, caller: &Caller) -> Result<Arc<CompiledSchema>, CanopyError> {
         let engine = self.reads().policies().current();
         let names = self.collections_of(caller).await?;
+        let version = self.schemas.version();
         let loaded: Vec<CollectionSchema> = self.schemas.all(&names).await?;
+        let cacheable = version == self.schemas.version();
         let mut roles: Vec<&str> = caller.context.roles.iter().collect();
         roles.sort_unstable();
-        let key = format!(
-            "{}\u{0}{}\u{0}{}\u{0}{}",
-            engine.version(),
-            self.schemas.version(),
-            roles.join(","),
-            names.join(",")
-        );
-        if let Ok(compiled) = self.compiled.lock()
+        let key =
+            format!("{}\u{0}{}\u{0}{}\u{0}{}", engine.version(), version, roles.join(","), names.join(","));
+        if cacheable
+            && let Ok(compiled) = self.compiled.lock()
             && let Some(schema) = compiled.get(&key)
         {
             return Ok(schema.clone());
@@ -723,7 +721,7 @@ impl Graphql {
         })?;
         let schema = crate::introspection::prepare_schema(schema, &generated);
         let compiled = Arc::new(CompiledSchema { generated, schema });
-        if let Ok(mut cache) = self.compiled.lock() {
+        if cacheable && let Ok(mut cache) = self.compiled.lock() {
             if cache.len() >= CACHE_ENTRIES {
                 cache.clear();
             }
