@@ -24,6 +24,7 @@ pub struct Session {
     address: String,
     connection_id: i64,
     max_message_bytes: i32,
+    oidc_allowed: bool,
     compressors: Vec<Compressor>,
     conversation_id: i32,
     conversation: Option<Conversation>,
@@ -46,6 +47,7 @@ impl Session {
             address: address.to_string(),
             connection_id,
             max_message_bytes: 48_000_000,
+            oidc_allowed: true,
             compressors: Vec::new(),
             conversation_id: 0,
             conversation: None,
@@ -74,6 +76,13 @@ impl Session {
     #[must_use]
     pub fn with_max_message_bytes(mut self, bytes: usize) -> Self {
         self.max_message_bytes = i32::try_from(bytes).unwrap_or(i32::MAX);
+        self
+    }
+
+    /// Permits bearer authentication on a transport that protects credentials or stays on loopback.
+    #[must_use]
+    pub fn with_oidc_allowed(mut self, allowed: bool) -> Self {
+        self.oidc_allowed = allowed;
         self
     }
 
@@ -197,7 +206,12 @@ impl Session {
         if self.limits.as_ref().is_some_and(|limits| limits.authentication_blocked(&self.address) > 0) {
             return error(18, "AuthenticationFailed", "Authentication failed.");
         }
-        let result = if command == "saslStart" {
+        let result = if command == "saslStart"
+            && !self.oidc_allowed
+            && body.get_str("mechanism").ok() == Some("MONGODB-OIDC")
+        {
+            Err(Failure::Invalid)
+        } else if command == "saslStart" {
             self.conversation_id = self.conversation_id.checked_add(1).unwrap_or(1);
             auth::start(&self.authenticator, self.conversation_id, body).await
         } else if let Some(conversation) = previous {

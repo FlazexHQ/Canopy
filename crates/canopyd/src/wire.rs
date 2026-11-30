@@ -57,6 +57,7 @@ struct Handler {
     realtime: EngineSender,
     metrics: Arc<Metrics>,
     tls: Option<TlsAcceptor>,
+    oidc_allowed: bool,
     idle: Duration,
     max_bytes: usize,
 }
@@ -92,6 +93,8 @@ impl Listener {
         let socket = TcpListener::bind((settings.host.as_str(), settings.port))
             .await
             .map_err(|error| format!("Could not listen for MongoDB wire on {}: {error}", settings.port))?;
+        let oidc_allowed =
+            tls.is_some() || socket.local_addr().is_ok_and(|address| address.ip().is_loopback());
         Ok(Self {
             socket,
             handler: Arc::new(Handler {
@@ -102,6 +105,7 @@ impl Listener {
                 realtime,
                 metrics: Arc::default(),
                 tls,
+                oidc_allowed,
                 idle: Duration::from_millis(settings.idle_timeout_ms),
                 max_bytes: settings.max_message_bytes,
             }),
@@ -181,6 +185,7 @@ impl Handler {
     ) {
         let session = Session::new(self.auth.clone(), self.limits.clone(), peer, id)
             .with_max_message_bytes(self.max_bytes)
+            .with_oidc_allowed(self.oidc_allowed)
             .with_read_path(Arc::clone(&self.reads))
             .with_write_path(Arc::clone(&self.writes))
             .with_realtime(self.realtime.clone());

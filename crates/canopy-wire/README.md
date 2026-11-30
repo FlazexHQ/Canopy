@@ -8,6 +8,9 @@ service role and key ID as a Data API request using that key. Publishable keys g
 access and are ineligible for service authentication. Configured secret keys still use
 the username `service`.
 
+The daemon requires TLS for OIDC bearer authentication on listeners bound to network interfaces.
+Loopback listeners also support OIDC for local development.
+
 The control plane stores the salt, iteration count, StoredKey and ServerKey alongside
 the API key hash in the meta database. The data plane checks the primary for an active
 verifier during each handshake. Revoked or deleted keys cannot open new authenticated

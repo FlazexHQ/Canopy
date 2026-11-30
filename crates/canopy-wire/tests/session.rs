@@ -214,6 +214,15 @@ async fn oidc_rejects_unexpected_payload_fields() {
 }
 
 #[tokio::test]
+async fn oidc_authentication_requires_an_allowed_transport() {
+    let mut session = session().with_oidc_allowed(false);
+    let token = common::token(DateTime::now().timestamp_millis() / 1000 + 600);
+    let reply = command(&mut session, sasl("MONGODB-OIDC", doc! { "jwt": token }.to_vec().unwrap())).await;
+    assert_eq!(reply.get_i32("code").unwrap(), 18);
+    assert!(session.principal().is_none());
+}
+
+#[tokio::test]
 async fn oidc_rejects_tampered_signature() {
     let mut session = session();
     let mut token = common::token(DateTime::now().timestamp_millis() / 1000 + 600);
