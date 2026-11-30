@@ -87,7 +87,11 @@ async function scenario(mode, name, makeEvents, expected) {
       method: "POST",
       body: JSON.stringify({ collection: "todos", events }),
     })
-    last = await response.json()
+    if (!response.ok) throw new Error(`Relay answered ${response.status}`)
+    const { forwarded, sent, checked } = await response.json()
+    if (![forwarded, sent, checked].every((value) => Number.isSafeInteger(value) && value >= 0))
+      throw new Error("Invalid relay counts")
+    last = { forwarded, sent, checked }
     relays.push(performance.now() - start)
     await waitFor(target)
     latencies.push(performance.now() - start)

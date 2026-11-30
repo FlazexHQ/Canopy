@@ -372,7 +372,7 @@ describe("canopy login", () => {
     ])
     expect(refused.errors[0]).toContain("https://v.example/eu refused the token")
     expect(refused.errors.at(-1)).toBe("Nothing was stored.")
-    await expect(stat(credentials)).rejects.toThrow()
+    await expect(readFile(credentials, "utf8")).rejects.toMatchObject({ code: "ENOENT" })
 
     const down = capture()
     const unreachable: Fetch = async () => {
@@ -384,7 +384,7 @@ describe("canopy login", () => {
     expect(down.errors[0]).toBe(
       "https://v.example did not answer, so the token could not be verified.",
     )
-    await expect(stat(credentials)).rejects.toThrow()
+    await expect(readFile(credentials, "utf8")).rejects.toMatchObject({ code: "ENOENT" })
 
     const notCanopy: Fetch = async () => Response.json({ hello: "world" })
     expect(
@@ -393,7 +393,7 @@ describe("canopy login", () => {
         capture().out,
       ),
     ).toBe(1)
-    await expect(stat(credentials)).rejects.toThrow()
+    await expect(readFile(credentials, "utf8")).rejects.toMatchObject({ code: "ENOENT" })
 
     expect(
       await login(

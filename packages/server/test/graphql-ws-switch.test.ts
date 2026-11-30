@@ -14,6 +14,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest"
 import WebSocket from "ws"
 import { loadFixture } from "../../rest/test/conformance/find/harness.ts"
 import { type Canopy, createCanopy, defineConfig } from "../src/index.ts"
+import { fetchLoopback, loopbackUrl } from "./switch-loopback.ts"
 
 const DIR = fileURLToPath(new URL("../../../conformance/http/graphql", import.meta.url))
 const GATEWAY = findGatewayBinary()
@@ -140,7 +141,10 @@ class Session {
   private closed = false
 
   constructor(base: string) {
-    this.socket = new WebSocket(`${base.replace(/^http/, "ws")}${GRAPHQL}`, PROTOCOL, {
+    const url = loopbackUrl(new URL(GRAPHQL, base))
+    url.protocol = "ws:"
+    this.socket = new WebSocket(url, PROTOCOL, {
+      followRedirects: false,
       handshakeTimeout: 5_000,
     })
     this.socket.on("message", (data, binary) => {
@@ -330,7 +334,7 @@ describe.skipIf(MONGODB_URI === undefined || GATEWAY === undefined)(
     }
 
     async function write(method: string, id?: string, body?: unknown): Promise<void> {
-      const response = await fetch(
+      const response = await fetchLoopback(
         `${typescriptBase}/rest/v1/todos${id === undefined ? "" : `/${id}`}`,
         {
           method,
@@ -546,9 +550,9 @@ describe.skipIf(MONGODB_URI === undefined || GATEWAY === undefined)(
       const headers = { ...callers["alice"], accept, origin: ORIGIN }
       if (method === "GET") {
         url.searchParams.set("query", params.query)
-        return fetch(url, { method, headers, signal })
+        return fetchLoopback(url, { method, headers, signal })
       }
-      return fetch(url, {
+      return fetchLoopback(url, {
         method,
         headers: { ...headers, "content-type": JSON_MEDIA },
         body: JSON.stringify(params),
