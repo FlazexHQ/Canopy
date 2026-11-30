@@ -8,4 +8,6 @@ pub struct Caller {
     pub context: RequestContext,
     /// The subject (`sub`), or `anon` or `service`.
     pub subject: String,
+    /// The optional identity of the API key that authenticated the request.
+    pub key_id: Option<String>,
 }

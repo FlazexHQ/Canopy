@@ -147,6 +147,27 @@ pub struct ListOptions {
     pub after: Option<String>,
 }
 
+pub(crate) fn token_identity(caller: &Caller) -> Result<(&str, &str), CanopyError> {
+    let claim = |name| match caller.context.claims.as_ref().and_then(|claims| claims.get(name)) {
+        Some(Value::String(value)) if !value.is_empty() => Some(value.as_str()),
+        _ => None,
+    };
+    claim("iss").zip(claim("sub")).ok_or_else(|| {
+        CanopyError::new(ErrorCode::Unauthorized, "Storage tokens require an issuer and a subject")
+    })
+}
+
+fn upload_owner(caller: &Caller) -> Result<BsonDocument, CanopyError> {
+    let key = caller.key_id.as_deref().ok_or_else(|| {
+        CanopyError::new(ErrorCode::Unauthorized, "Resumable uploads require an API key identity")
+    })?;
+    if caller.context.claims.is_none() {
+        return Ok(doc! { "kind": "key", "key": key, "subject": &caller.subject });
+    }
+    let (issuer, subject) = token_identity(caller)?;
+    Ok(doc! { "kind": "token", "issuer": issuer, "subject": subject, "key": key })
+}
+
 fn not_found(message: &str) -> CanopyError {
     CanopyError::named(ErrorCode::NotFound, "NotFoundError", message)
 }
@@ -573,6 +594,26 @@ impl Storage {
         })
     }
 
+    async fn read_current(
+        &self,
+        mut find: impl AsyncFnMut() -> Result<BsonDocument, CanopyError>,
+        range: Option<RangeRequest>,
+    ) -> Result<(BsonDocument, OpenedObject), CanopyError> {
+        let object = find().await?;
+        match self.read(&object, range).await {
+            Ok(opened) => Ok((object, opened)),
+            Err(error) if error.code() == ErrorCode::NotFound => {
+                let current = find().await?;
+                if text(&object, "key")? == text(&current, "key")? {
+                    return Err(error);
+                }
+                let opened = self.read(&current, range).await?;
+                Ok((current, opened))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     async fn find_visible(
         &self,
         caller: &Caller,
@@ -618,8 +659,7 @@ impl Storage {
         path: &str,
         range: Option<RangeRequest>,
     ) -> Result<OpenedObject, CanopyError> {
-        let object = self.find_visible(caller, bucket, path).await?;
-        let opened = self.read(&object, range).await?;
+        let (object, opened) = self.read_current(|| self.find_visible(caller, bucket, path), range).await?;
         Ok(OpenedObject { object: self.readable(caller, &object)?, ..opened })
     }
 
@@ -630,8 +670,7 @@ impl Storage {
         path: &str,
         range: Option<RangeRequest>,
     ) -> Result<OpenedObject, CanopyError> {
-        let object = self.find_public(bucket, path).await?;
-        self.read(&object, range).await
+        self.read_current(|| self.find_public(bucket, path), range).await.map(|(_, opened)| opened)
     }
 
     /// Opens the file a signed URL token grants.
@@ -642,8 +681,7 @@ impl Storage {
         path: &str,
         range: Option<RangeRequest>,
     ) -> Result<OpenedObject, CanopyError> {
-        let object = self.find_signed(token, bucket, path).await?;
-        self.read(&object, range).await
+        self.read_current(|| self.find_signed(token, bucket, path), range).await.map(|(_, opened)| opened)
     }
 
     pub(crate) fn image_limits(&self) -> Option<ImageLimits> {
@@ -857,6 +895,7 @@ impl Storage {
         size: f64,
         options: UploadOptions,
     ) -> Result<UploadStatus, CanopyError> {
+        let owner = upload_owner(caller)?;
         let max = self.options.max_upload_size;
         if size.fract() != 0.0 || size < 1.0 || size > 9_007_199_254_740_991.0 {
             return Err(CanopyError::invalid_query("size must be a positive number of bytes"));
@@ -891,7 +930,7 @@ impl Storage {
             "_id": random_uuid()?,
             "bucket": bucket,
             "path": path,
-            "subject": caller.subject.as_str(),
+            "owner": owner,
             "size": number(size),
             "contentType": content_type.as_str(),
             "metadata": metadata.unwrap_or_default(),
@@ -908,11 +947,12 @@ impl Storage {
     }
 
     async fn session(&self, caller: &Caller, id: &str) -> Result<BsonDocument, CanopyError> {
-        let session = self.uploads.find_one(doc! { "_id": id }).await.map_err(self.driver(caller))?;
+        let owner = upload_owner(caller)?;
+        let session =
+            self.uploads.find_one(doc! { "_id": id, "owner": owner }).await.map_err(self.driver(caller))?;
         match session {
             Some(session)
-                if session.get_str("subject").is_ok_and(|subject| subject == caller.subject)
-                    && session.get_datetime("expiresAt").is_ok_and(|at| at.timestamp_millis() > now_ms()) =>
+                if session.get_datetime("expiresAt").is_ok_and(|at| at.timestamp_millis() > now_ms()) =>
             {
                 Ok(session)
             }
@@ -1112,4 +1152,112 @@ fn escape_regex(text: &str) -> String {
         out.push(c);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::local::LocalBackend;
+    use canopy_policy::RequestContext;
+
+    struct Scratch(std::path::PathBuf);
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn fixture(client: Client, backend: Arc<LocalBackend>) -> Storage {
+        let (part_size, max_upload_size, upload_ttl_ms, max_signed_url_seconds) = Storage::default_limits();
+        Storage::new(StorageOptions {
+            client,
+            meta_database: format!("canopy_storage_{}", uuid::Uuid::new_v4().simple()),
+            policies: Policies::new(PolicyEngine::new(
+                canopy_mongo::policies_from_stored(&[], None).unwrap(),
+            )),
+            backend,
+            buckets: HashMap::new(),
+            images: None,
+            signer: UrlSigner::new(Some("storage test signing key")).unwrap(),
+            part_size,
+            max_upload_size,
+            upload_ttl_ms,
+            max_signed_url_seconds,
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn read_retries_a_replaced_key_with_fresh_range_and_metadata() {
+        let scratch = Scratch(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let backend = Arc::new(LocalBackend::new(&scratch.0).unwrap());
+        let client = Client::with_uri_str("mongodb://localhost:37901").await.unwrap();
+        let storage = fixture(client, Arc::clone(&backend));
+        backend.put("docs/new", b"fresh".to_vec(), "text/plain").await.unwrap();
+        let mut metadata = [
+            doc! { "key": "docs/old", "size": 2, "etag": "old" },
+            doc! { "key": "docs/new", "size": 5, "etag": "new" },
+        ]
+        .into_iter();
+        let (_, mut opened) = storage
+            .read_current(async || Ok(metadata.next().unwrap()), Some(RangeRequest::Suffix(3)))
+            .await
+            .unwrap();
+        assert_eq!(opened.object.get("etag"), Some(&Value::String("new".to_owned())));
+        assert_eq!(opened.range, Some(ByteRange { start: 2, end: 4 }));
+        assert_eq!(opened.body.next().await.unwrap().unwrap(), b"esh");
+        assert!(opened.body.next().await.is_none());
+        assert!(metadata.next().is_none());
+
+        let missing = doc! { "key": "docs/missing", "size": 1 };
+        let result = storage.read_current(async || Ok(missing.clone()), None).await;
+        assert_eq!(result.err().unwrap().code(), ErrorCode::NotFound);
+    }
+
+    fn token(issuer: &str, key: &str) -> Caller {
+        let mut claims = Document::new();
+        claims.insert("iss", Value::String(issuer.to_owned()));
+        claims.insert("sub", Value::String("alice".to_owned()));
+        Caller {
+            context: RequestContext {
+                roles: [Role::AUTHENTICATED].into_iter().collect(),
+                claims: Some(claims),
+                ctx: None,
+                now: 0,
+            },
+            subject: "alice".to_owned(),
+            key_id: Some(key.to_owned()),
+        }
+    }
+
+    #[tokio::test]
+    async fn resumable_upload_lookup_checks_the_full_owner() {
+        let Ok(uri) = std::env::var("CANOPY_TEST_MONGODB_URI") else { return };
+        let scratch = Scratch(std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()));
+        let backend = Arc::new(LocalBackend::new(&scratch.0).unwrap());
+        let client = Client::with_uri_str(uri).await.unwrap();
+        let storage = fixture(client.clone(), backend);
+        let alice = token("issuer-a", "key-a");
+        let expires = DateTime::from_millis(now_ms() + 60_000);
+        storage.uploads.insert_many([
+            doc! { "_id": "current", "owner": { "kind": "token", "issuer": "issuer-a", "subject": "alice", "key": "key-a" }, "expiresAt": expires },
+            doc! { "_id": "legacy", "subject": "alice", "expiresAt": expires },
+        ]).await.unwrap();
+        let current = storage.session(&alice, "current").await;
+        let issuer = storage.session(&token("issuer-b", "key-a"), "current").await;
+        let key = storage.session(&token("issuer-a", "key-b"), "current").await;
+        let legacy = storage.session(&alice, "legacy").await;
+        let mut missing = alice.clone();
+        missing.context.claims.as_mut().unwrap().remove("sub");
+        let no_subject = storage.session(&missing, "current").await;
+        client.database(&storage.options.meta_database).drop().await.unwrap();
+        assert_eq!(current.unwrap().get_str("_id").unwrap(), "current");
+        assert_eq!(issuer.unwrap_err().code(), ErrorCode::NotFound);
+        assert_eq!(key.unwrap_err().code(), ErrorCode::NotFound);
+        assert_eq!(legacy.unwrap_err().code(), ErrorCode::NotFound);
+        assert_eq!(no_subject.unwrap_err().code(), ErrorCode::Unauthorized);
+    }
 }

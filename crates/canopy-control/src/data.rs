@@ -116,6 +116,7 @@ impl DataRoutes {
                     now,
                 },
                 subject: Role::SERVICE.to_owned(),
+                key_id: None,
             });
         };
         let context =
@@ -126,7 +127,7 @@ impl DataRoutes {
             .and_then(|claims| claims.get("sub"))
             .and_then(Value::as_str)
             .map_or_else(|| context.roles.iter().collect::<Vec<_>>().join(","), str::to_owned);
-        Ok(Caller { context, subject })
+        Ok(Caller { context, subject, key_id: None })
     }
 
     async fn collections(&self) -> Result<Reply, CanopyError> {

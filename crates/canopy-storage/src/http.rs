@@ -461,7 +461,16 @@ impl StorageHandler {
     }
 
     async fn caller(&self, request: &Request) -> Result<canopy_data::Caller, CanopyError> {
-        self.rest.caller_for(request, &[STORAGE_COLLECTION]).await
+        let mut caller = self.rest.caller_for(request, &[STORAGE_COLLECTION]).await?;
+        if caller.context.claims.is_some() {
+            crate::storage::token_identity(&caller)?;
+        }
+        if caller.key_id.is_none() {
+            let credentials = canopy_http::credentials_from_headers(request)?;
+            caller.key_id =
+                Some(format!("sha256:{}", canopy_protocol::sha256::sha256_hex(credentials.key.as_bytes()),));
+        }
+        Ok(caller)
     }
 
     async fn route(
@@ -475,13 +484,13 @@ impl StorageHandler {
         let Some((area, rest)) = segments.split_first() else { return Err(route_not_found()) };
         let method = request.method.to_ascii_uppercase();
         let download = query_param(query, "download");
+        let range = (method == "GET").then(|| range_of(request.header("range"))).flatten();
         match area.as_str() {
             "object" => {
                 let (bucket, path) = split(rest)?;
                 if method == "GET" || method == "HEAD" {
                     let caller = self.caller(request).await?;
-                    let opened =
-                        storage.open(&caller, &bucket, &path, range_of(request.header("range"))).await?;
+                    let opened = storage.open(&caller, &bucket, &path, range).await?;
                     return Ok(file_response(request, opened, "private, max-age=0", download));
                 }
                 if method == "POST" || method == "PUT" {
@@ -559,7 +568,6 @@ impl StorageHandler {
             "signed" | "public" if method == "GET" || method == "HEAD" => {
                 self.rest.limit_anonymous(request, "storage:public")?;
                 let (bucket, path) = split(rest)?;
-                let range = range_of(request.header("range"));
                 if area == "public" {
                     let opened = storage.open_public(&bucket, &path, range).await?;
                     return Ok(file_response(request, opened, "public, max-age=3600", download));

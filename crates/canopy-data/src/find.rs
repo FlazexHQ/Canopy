@@ -183,7 +183,7 @@ impl ReadPath {
         if !names.is_empty() {
             context.ctx = Some(self.contexts.resolve(engine.set().contexts(), &names, &context).await);
         }
-        Ok(Caller { context, subject: principal.subject.clone() })
+        Ok(Caller { context, subject: principal.subject.clone(), key_id: principal.key_id.clone() })
     }
 
     /// Reads one page. Pages continue from `after`, a cursor that is only valid for the same collection,

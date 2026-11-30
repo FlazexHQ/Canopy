@@ -42,6 +42,7 @@ fn alice() -> Caller {
     Caller {
         context: RequestContext { roles, claims: Some(claims), ctx: None, now: 0 },
         subject: "alice".to_owned(),
+        key_id: None,
     }
 }
 

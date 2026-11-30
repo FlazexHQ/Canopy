@@ -139,7 +139,11 @@ async fn retries_failed_loads() {
 fn caller(role: &str) -> Caller {
     let mut roles = Roles::new();
     roles.insert(role);
-    Caller { context: RequestContext { roles, claims: None, ctx: None, now: 0 }, subject: role.to_owned() }
+    Caller {
+        context: RequestContext { roles, claims: None, ctx: None, now: 0 },
+        subject: role.to_owned(),
+        key_id: None,
+    }
 }
 
 #[tokio::test]

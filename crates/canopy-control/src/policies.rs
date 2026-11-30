@@ -366,7 +366,7 @@ impl PolicyRoutes {
             );
             let page = reads
                 .find(
-                    &Caller { context, subject },
+                    &Caller { context, subject, key_id: None },
                     FindRequest {
                         collection: collection.to_owned(),
                         filter,
